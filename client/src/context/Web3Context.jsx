@@ -40,8 +40,13 @@ export const Web3Provider = ({ children }) => {
   const [isConnecting, setIsConnecting] = useState(false);
   const [activeRoleName, setActiveRoleName] = useState("Citizen");
 
-  // Initialize read-only fallback provider
+  // Initialize read-only fallback provider only on local dev (avoid dead 127.0.0.1:8545 RPC polls in production)
   useEffect(() => {
+    const isLocalHost =
+      typeof window !== "undefined" &&
+      (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+    if (!isLocalHost) return;
+
     try {
       const rpcUrl = import.meta.env.VITE_RPC_URL || "http://127.0.0.1:8545";
       const fallbackProvider = new ethers.JsonRpcProvider(rpcUrl);
@@ -159,6 +164,14 @@ export const Web3Provider = ({ children }) => {
   // Switch to demo account for evaluation & rapid testing
   const selectDemoAccount = async (targetAddress) => {
     setAccount(targetAddress);
+    const isLocalHost =
+      typeof window !== "undefined" &&
+      (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+    if (!isLocalHost) {
+      await checkRoles(targetAddress, null);
+      return;
+    }
+
     const rpcUrl = import.meta.env.VITE_RPC_URL || "http://127.0.0.1:8545";
     try {
       const jsonRpc = new ethers.JsonRpcProvider(rpcUrl);

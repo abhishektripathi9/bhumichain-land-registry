@@ -44,17 +44,20 @@ export default function App() {
     return () => window.removeEventListener("popstate", handlePopState);
   }, []);
 
-  // Handlers for switching views
+  // Handlers for switching views (preserve subroute path e.g. /land-registry/index.html)
   const navigateToAdmin = () => {
-    window.history.pushState({}, "", "/admin");
+    window.location.hash = "admin";
     setIsAdminMode(true);
   };
 
   const navigateToPublic = () => {
-    window.history.pushState({}, "", "/");
+    const cleanUrl = window.location.pathname + window.location.search.replace(/[?&]admin=true/, "");
+    window.history.pushState({}, "", cleanUrl || "./");
     setIsAdminMode(false);
     setActiveTab("map");
   };
+
+  const [externalInspectParcel, setExternalInspectParcel] = useState(null);
 
   const handleScanGPSClick = () => {
     setActiveTab("map");
@@ -62,6 +65,10 @@ export default function App() {
   };
 
   const handleInspectOnMap = (parcel) => {
+    if (parcel) {
+      setExternalInspectParcel({ ...parcel, _triggerTs: Date.now() });
+      if (parcel.district) setCurrentDistrict(parcel.district);
+    }
     setActiveTab("map");
   };
 
@@ -92,6 +99,7 @@ export default function App() {
           <MapExplorer
             onOpenChat={(parcel) => setChatParcel(parcel)}
             externalScanTrigger={externalScanTrigger}
+            externalInspectParcel={externalInspectParcel}
             currentDistrict={currentDistrict}
             onDistrictChange={(d) => setCurrentDistrict(d)}
           />

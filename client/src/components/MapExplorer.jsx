@@ -47,6 +47,7 @@ import {
 export default function MapExplorer({
   onOpenChat,
   externalScanTrigger = 0,
+  externalInspectParcel = null,
   currentDistrict,
   onDistrictChange,
 }) {
@@ -1525,6 +1526,30 @@ export default function MapExplorer({
       triggerGPSScan();
     }
   }, [externalScanTrigger]);
+
+  // Handle inspecting a parcel navigated from Marketplace or VerifyQR
+  useEffect(() => {
+    if (!externalInspectParcel) return;
+    const p = externalInspectParcel;
+    const dist = p.district || "Chitrakoot";
+    const teh = p.tehsil || "Rajapur";
+    const blk = p.block || teh;
+    const vil = p.village || "Bardwara";
+    setSelectedDistrict(dist);
+    onDistrictChange?.(dist);
+    setSelectedTehsil(teh);
+    setSelectedBlock(blk);
+    handleSelectVillage({
+      nameEn: vil,
+      nameHi: p.villageHi || vil,
+      lat: p.lat || p.center?.[0] || 0,
+      lng: p.lng || p.center?.[1] || 0,
+      pincode: p.pincode || p.pinCode || "",
+      block: blk,
+      tehsil: teh,
+      district: dist,
+    });
+  }, [externalInspectParcel]);
 
   // 5. Khasra Search & Highlighting Handler (100% Live-First Dossier Resolution)
   const handleKhasraSearch = async (searchKhasra) => {

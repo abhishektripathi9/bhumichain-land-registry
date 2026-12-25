@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import io from "socket.io-client";
 import { useWeb3 } from "../context/Web3Context";
-import { getApiUrl, API_BASE_URL } from "../utils/apiConfig";
+import { getApiUrl, API_BASE_URL, isStaticProduction } from "../utils/apiConfig";
 import {
   X,
   Send,
@@ -42,8 +42,13 @@ export default function ChatModal({ parcel, onClose }) {
       })
       .catch((err) => console.warn("Failed to load message history:", err));
 
-    // 2. Initialize Socket.io connection
-    const socket = io(apiUrl);
+    // 2. Initialize Socket.io connection only on local/backend host (avoid dead WebSocket polling on static Render)
+    if (isStaticProduction()) {
+      setIsConnected(true);
+      return;
+    }
+
+    const socket = io(apiUrl, { reconnectionAttempts: 2 });
     socketRef.current = socket;
 
     socket.on("connect", () => {
@@ -74,16 +79,22 @@ export default function ChatModal({ parcel, onClose }) {
 
   const handleSendMessage = (e) => {
     e.preventDefault();
-    if (!inputMsg.trim() || !socketRef.current) return;
+    if (!inputMsg.trim()) return;
 
     const payload = {
       propertyId,
       senderWallet: currentWallet,
       receiverWallet: currentWallet === sellerWallet ? "buyer" : sellerWallet,
       message: inputMsg.trim(),
+      createdAt: new Date().toISOString(),
     };
 
-    socketRef.current.emit("send_message", payload);
+    if (socketRef.current && !isStaticProduction()) {
+      socketRef.current.emit("send_message", payload);
+    } else {
+      setMessages((prev) => [...prev, payload]);
+      scrollToBottom();
+    }
     setInputMsg("");
   };
 
