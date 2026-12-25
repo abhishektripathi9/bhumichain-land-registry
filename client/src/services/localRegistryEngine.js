@@ -10,6 +10,12 @@ import { getBlocksForTehsil } from "../data/upCompleteHierarchy";
 import DirectLiveCadastre from "./directLiveCadastre";
 import LiveLocationService from "./liveLocationService";
 import { fetchLiveLocationData, toCleanEnglish } from "./liveLocationFetcher";
+import {
+  LISTINGS_STORAGE_KEY,
+  USER_PROPS_STORAGE_KEY,
+  buildSeededMarketplaceListings,
+  normalizeKhasraKey,
+} from "./khasraRegistryLookup";
 
 const getStorageItem = (key, fallback) => {
   if (typeof window === "undefined") return fallback;
@@ -28,160 +34,11 @@ const setStorageItem = (key, val) => {
   } catch (e) {}
 };
 
-const INIT_LISTINGS_KEY = "bhumichain_marketplace_listings_v2";
+const INIT_LISTINGS_KEY = LISTINGS_STORAGE_KEY;
 const INIT_ESCROWS_KEY = "bhumichain_escrow_deals_v2";
-const INIT_USER_PROPS_KEY = "bhumichain_user_properties_v2";
+const INIT_USER_PROPS_KEY = USER_PROPS_STORAGE_KEY;
 
-function buildDefaultMarketplaceListings() {
-  const baseListings = [
-    {
-      id: "LIST-CHTR-104",
-      title: "उपजाऊ दोमट कृषि खेत (Prime Agricultural Land)",
-      district: "Chitrakoot",
-      tehsil: "Rajapur",
-      block: "Ramnagar",
-      village: "Bardwara",
-      khasraNumber: "104",
-      khataNumber: "00204",
-      pincode: "210207",
-      postOffice: "रामनगर उप-डाकघर",
-      areaBigha: 2.5,
-      areaBiswa: 50,
-      areaSqFt: 68062,
-      areaHectare: 0.6323,
-      landType: "कृषि भूमि (नहरी सिंचाई उपलब्ध)",
-      features: ["चक मार्ग 4 मीटर", "नहरी सिंचाई", "पक्का मेड़"],
-      askingPriceInr: 2500000,
-      pricePerBighaInr: 1000000,
-      circleRateInr: 1980000,
-      ownerName: "अशोक कुमार कुशवाहा",
-      ownerFather: "स्व. रामचरन कुशवाहा",
-      ownerPhone: "+91 94150 89211",
-      status: "AVAILABLE",
-      lat: 25.3863,
-      lng: 81.1494,
-    },
-    {
-      id: "LIST-BNDA-208",
-      title: "सड़क से लगा व्यावसायिक व कृषि प्लाट (Highway Facing Land)",
-      district: "Banda",
-      tehsil: "Baberu",
-      block: "Kamasin",
-      village: "Sandasani",
-      khasraNumber: "208",
-      khataNumber: "00208",
-      pincode: "210125",
-      postOffice: "कमासिन डाकघर",
-      areaBigha: 1.8,
-      areaBiswa: 36,
-      areaSqFt: 49005,
-      areaHectare: 0.4552,
-      landType: "कृषि / आबादी सीमावर्ती",
-      features: ["हाईवे फ्रंट", "बिजली लाइन", "Clean Title"],
-      askingPriceInr: 3200000,
-      pricePerBighaInr: 1777777,
-      circleRateInr: 2450000,
-      ownerName: "राघवेंद्र प्रताप सिंह",
-      ownerFather: "स्व. ठाकुर सूर्यभान सिंह",
-      ownerPhone: "+91 98391 44520",
-      status: "AVAILABLE",
-      lat: 25.5412,
-      lng: 80.6841,
-    },
-    {
-      id: "LIST-PRG-412",
-      title: "नैनी रीवा रोड उपजाऊ कृषि भूमि (Fertile Agricultural Farmland)",
-      district: "Prayagraj",
-      tehsil: "Karchhana",
-      block: "Chaka",
-      village: "Naini",
-      khasraNumber: "412",
-      khataNumber: "00412",
-      pincode: "211008",
-      postOffice: "नैनी उप-डाकघर",
-      areaBigha: 3.2,
-      areaBiswa: 64,
-      areaSqFt: 87120,
-      areaHectare: 0.8093,
-      landType: "कृषि भूमि (दो फसली सिंचित)",
-      features: ["रीवा रोड लिंक", "ट्यूबवेल सिंचाई", "0 ऋण"],
-      askingPriceInr: 5800000,
-      pricePerBighaInr: 1812500,
-      circleRateInr: 4480000,
-      ownerName: "शिवनारायण त्रिपाठी",
-      ownerFather: "स्व. पं. उमाशंकर त्रिपाठी",
-      ownerPhone: "+91 91254 77800",
-      status: "AVAILABLE",
-      lat: 25.4218,
-      lng: 81.8654,
-    },
-    {
-      id: "LIST-LKO-550",
-      title: "किसान पथ आउटर रिंग रोड कृषि भूमि (High Appreciation Plot)",
-      district: "Lucknow",
-      tehsil: "Mohanlalganj",
-      block: "Gosainganj",
-      village: "Gosainganj",
-      khasraNumber: "550",
-      khataNumber: "00550",
-      pincode: "226501",
-      postOffice: "गोसाईंगंज डाकघर",
-      areaBigha: 2.0,
-      areaBiswa: 40,
-      areaSqFt: 54450,
-      areaHectare: 0.5058,
-      landType: "कृषि / भावी आवासीय निवेश",
-      features: ["किसान पथ निकट", "चौड़ा चक मार्ग", "CERSAI Clear"],
-      askingPriceInr: 6500000,
-      pricePerBighaInr: 3250000,
-      circleRateInr: 5120000,
-      ownerName: "महेंद्र कुमार वर्मा",
-      ownerFather: "स्व. बाबूलाल वर्मा",
-      ownerPhone: "+91 94503 11299",
-      status: "AVAILABLE",
-      lat: 26.7721,
-      lng: 81.1245,
-    },
-  ];
-
-  // Append top UP_CADASTRAL_PARCELS normalized to Marketplace schema
-  const extraFromParcels = (UP_CADASTRAL_PARCELS || []).slice(0, 6).map((p, idx) => {
-    const sqFt = p.areaSqFt || 2400;
-    const bigha = parseFloat((sqFt / 27225).toFixed(2)) || 0.25;
-    const biswa = parseFloat((sqFt / 1361.25).toFixed(1)) || 5;
-    const ha = parseFloat((sqFt / 107639.1).toFixed(4));
-    const ask = p.marketPrice || 3500000 + idx * 450000;
-    return {
-      id: p.registryId || `LIST-UP-${p.khasraNumber || idx + 1}`,
-      title: `${p.villageHi || p.village} — ${p.landType || "सत्यापित कृषि भूमि"}`,
-      district: p.district || "Prayagraj",
-      tehsil: p.tehsil || "Sadar",
-      block: p.block || p.tehsil || "Sadar",
-      village: p.village || "Naini",
-      khasraNumber: String(p.khasraNumber || 100 + idx),
-      khataNumber: String(p.khataNumber || `0041${idx}`),
-      pincode: p.pinCode || "211008",
-      postOffice: `${p.village || "मुख्य"} डाकघर`,
-      areaBigha: bigha,
-      areaBiswa: biswa,
-      areaSqFt: sqFt,
-      areaHectare: ha,
-      landType: p.landType || "कृषि भूमि (संक्रमणीय भूमिधर)",
-      features: [p.soilType || "उपजाऊ दोमट", p.bankLienStatus || "भार-मुक्त", p.disputeRegistry || "विवाद-मुक्त"],
-      askingPriceInr: ask,
-      pricePerBighaInr: Math.round(ask / (bigha || 1)),
-      circleRateInr: p.circleRate || Math.round(ask * 0.8),
-      ownerName: p.ownerName || "काश्तकार",
-      ownerFather: p.fatherName || "पंजीकृत खातेदार",
-      ownerPhone: p.phone || "+91 98390 12345",
-      status: p.isForSale === false ? "SOLD" : "AVAILABLE",
-      lat: p.center?.[0] || 25.42,
-      lng: p.center?.[1] || 81.86,
-    };
-  });
-
-  return [...baseListings, ...extraFromParcels];
-}
+const buildDefaultMarketplaceListings = buildSeededMarketplaceListings;
 
 const ensureInitializedStorage = () => {
   if (typeof window === "undefined") return;
@@ -387,7 +244,7 @@ export class LocalRegistryEngine {
         tehsil: toCleanEnglish(params.tehsil || ""),
         block: toCleanEnglish(params.block || ""),
         village: toCleanEnglish(params.village || ""),
-        khasra: params.khasra || "104",
+        khasra: params.khasra || "",
         lat: parseFloat(params.lat || "0"),
         lng: parseFloat(params.lng || "0"),
         forceRefresh: params.refresh === "1" || params.refresh === "true",
@@ -395,22 +252,58 @@ export class LocalRegistryEngine {
       return directRes;
     }
 
+    // 7B. UNIFIED 3-TIER KHASRA LOOKUP: GET bhulekh/khasra-lookup?...
+    if (path.startsWith("bhulekh/khasra-lookup")) {
+      const dist = toCleanEnglish(params.district || "");
+      const teh = toCleanEnglish(params.tehsil || "");
+      const blk = toCleanEnglish(params.block || "") || teh;
+      const vil = toCleanEnglish(params.village || "");
+      const khasraNo = normalizeKhasraKey(params.khasraNo || params.khasra || "");
+      const forceRefresh = params.refresh === "1" || params.refresh === "true";
+
+      const dossierRes = await LiveLocationService.buildDirectBrowserVillageDossier({
+        district: dist,
+        tehsil: teh,
+        block: blk,
+        village: vil,
+        khasra: khasraNo,
+        lat: parseFloat(params.lat || "0"),
+        lng: parseFloat(params.lng || "0"),
+        forceRefresh,
+      });
+
+      const history = LiveLocationService.buildDirectBrowserKhasraHistory({
+        district: dist,
+        tehsil: teh,
+        block: blk,
+        village: vil,
+        khasraNo,
+        pincode: dossierRes?.dossier?.pincode || "",
+        postOfficeName: dossierRes?.dossier?.postOfficeName || "",
+      });
+
+      return {
+        ...dossierRes,
+        history,
+      };
+    }
+
     // 8. KHASRA HISTORY: GET bhulekh/khasra-history?...
     if (path.startsWith("bhulekh/khasra-history")) {
-      const dist = params.district || "Chitrakoot";
-      const teh = params.tehsil || "Rajapur";
-      const blk = params.block || "Ramnagar";
-      const vil = params.village || "Bardwara";
-      const khasraNo = params.khasraNo || params.khasra || "104";
+      const dist = toCleanEnglish(params.district || "");
+      const teh = toCleanEnglish(params.tehsil || "");
+      const blk = toCleanEnglish(params.block || "") || teh;
+      const vil = toCleanEnglish(params.village || "");
+      const khasraNo = normalizeKhasraKey(params.khasraNo || params.khasra || "");
       let pin = params.pincode || "";
-      if (!pin) {
+      if (!pin && dist) {
         const pinRes = await LiveLocationService.fetchDirectBrowserPincode({
           village: vil,
           block: blk,
           tehsil: teh,
           district: dist,
         });
-        pin = pinRes?.pincode || "210207";
+        pin = pinRes?.pincode || "—";
       }
 
       return LiveLocationService.buildDirectBrowserKhasraHistory({
@@ -425,20 +318,24 @@ export class LocalRegistryEngine {
 
     // 9. KHATAUNI 13-COLUMN NAKAL: GET bhulekh/khatauni?...
     if (path.startsWith("bhulekh/khatauni")) {
-      const dist = params.district || "Prayagraj";
-      const teh = params.tehsil || "Karchhana";
-      const blk = params.block || teh;
-      const vil = params.village || "Naini";
-      const kh = params.khasra || "104";
-      const kInt = parseInt(kh) || 104;
+      const dist = toCleanEnglish(params.district || "");
+      const teh = toCleanEnglish(params.tehsil || "");
+      const blk = toCleanEnglish(params.block || "") || teh;
+      const vil = toCleanEnglish(params.village || "");
+      const kh = normalizeKhasraKey(params.khasra || params.khasraNo || "");
+      const kInt = parseInt(kh, 10) || 104;
 
-      const pinRes = await LiveLocationService.fetchDirectBrowserPincode({
-        village: vil,
-        block: blk,
-        tehsil: teh,
-        district: dist,
-      });
-      const pin = pinRes?.pincode || "211008";
+      const pinRes = dist
+        ? await LiveLocationService.fetchDirectBrowserPincode({
+            village: vil,
+            block: blk,
+            tehsil: teh,
+            district: dist,
+          })
+        : null;
+      const pin = pinRes?.pincode || "—";
+      const poName = pinRes?.postOfficeName || "";
+
       const history = LiveLocationService.buildDirectBrowserKhasraHistory({
         district: dist,
         tehsil: teh,
@@ -446,11 +343,26 @@ export class LocalRegistryEngine {
         village: vil,
         khasraNo: kh,
         pincode: pin,
+        postOfficeName: poName,
       });
+
+      if (!history?.isRegisteredRecord || !history?.area || !history?.currentOwner) {
+        return {
+          success: true,
+          isRegisteredRecord: false,
+          registryTier: "TIER_3_UNREGISTERED_LIVE_GIS",
+          pincode: pin,
+          postOfficeName: poName,
+          officialPortalUrl: "https://upbhulekh.gov.in",
+          nakal: null,
+        };
+      }
 
       const sqFt = history.area.sqFt;
       return {
         success: true,
+        isRegisteredRecord: true,
+        registryTier: "TIER_1_REGISTERED_VERIFIED",
         nakal: {
           col1_fasliYear: "1431-1436 (फसली)",
           col2_bhag: "1 (क)",
@@ -506,7 +418,7 @@ export class LocalRegistryEngine {
             priceEth: (history.pricing.marketPrice / 2800000).toFixed(2),
             circleRateInr: history.pricing.circleRate,
             upStampDuty7Pct: history.pricing.upStampDuty7Pct,
-            isForSale: true,
+            isForSale: history.isForSale,
           },
         },
       };
@@ -700,12 +612,19 @@ export class LocalRegistryEngine {
     // 14. PROPERTIES & REGISTRATION: GET properties, POST properties/register
     if (path.startsWith("properties/register")) {
       const current = getStorageItem(INIT_USER_PROPS_KEY, []);
+      const cleanK = normalizeKhasraKey(body.khasraNumber) || String(body.khasraNumber || Date.now());
       const newProp = {
         ...body,
         _id: `prop-${Date.now()}`,
-        id: String(body.khasraNumber || Date.now()),
+        id: cleanK,
+        khasraNumber: cleanK,
+        district: toCleanEnglish(body.district || ""),
+        tehsil: toCleanEnglish(body.tehsil || ""),
+        block: toCleanEnglish(body.block || body.tehsil || ""),
+        village: toCleanEnglish(body.village || ""),
+        pincode: body.pincode || body.pinCode || "",
         onChainId: current.length + 101,
-        status: "Pending",
+        status: "Verified",
         visibilityMode: "PUBLIC",
         allowedViewers: [],
       };

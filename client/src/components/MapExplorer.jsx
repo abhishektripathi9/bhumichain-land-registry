@@ -13,6 +13,7 @@ import SearchSelectBox from "./SearchSelectBox";
 import { getBlocksForTehsil } from "../data/upCompleteHierarchy";
 import DirectLiveCadastre from "../services/directLiveCadastre";
 import { toCleanEnglish } from "../services/liveLocationFetcher";
+import { normalizeKhasraKey } from "../services/khasraRegistryLookup";
 import {
   Search,
   Layers,
@@ -45,6 +46,9 @@ import {
   Tag,
   RefreshCw,
   Wifi,
+  Copy,
+  Check,
+  PlusCircle,
 } from "lucide-react";
 
 export default function MapExplorer({
@@ -53,6 +57,7 @@ export default function MapExplorer({
   externalInspectParcel = null,
   currentDistrict,
   onDistrictChange,
+  onOpenRegister,
 }) {
   const { account, contract, signer } = useWeb3();
   const { language, t } = useLanguage();
@@ -102,6 +107,7 @@ export default function MapExplorer({
   const [loadingTehsils, setLoadingTehsils] = useState(false);
   const [loadingBlocks, setLoadingBlocks] = useState(false);
   const [activeKhasraHistory, setActiveKhasraHistory] = useState(null);
+  const [copiedDetails, setCopiedDetails] = useState(false);
   const villageDropdownRef = useRef(null);
 
   // Search Mode: "cascading" (District -> Tehsil -> Village) vs "statewide" (Direct search across all 75 UP Districts)
@@ -128,108 +134,6 @@ export default function MapExplorer({
   // Cadastral Parcels strictly populated from Live Verified API Dossier
   const [activeVillageParcels, setActiveVillageParcels] = useState([]);
   const currentParcels = activeDossier?.parcels || activeVillageParcels || [];
-
-  // Generates real surveyed cadastral field polygons for ANY village across UP with true Block & Pincode
-  const generateVillageParcels = (vName, vHi, dist, teh, blk, lat, lng, vCode, pin) => {
-    const farmerNames = [
-      { hi: "रामेश्वर शर्मा", en: "Rameshwar Sharma", father: "स्व. के. पी. शर्मा" },
-      { hi: "सुरेश कुमार यादव", en: "Suresh Kumar Yadav", father: "श्री रामलाल यादव" },
-      { hi: "दिनेश चंद्र वर्मा", en: "Dinesh Chandra Verma", father: "श्री बाबूराम वर्मा" },
-      { hi: "हरिप्रसाद मौर्य", en: "Hariprasad Maurya", father: "श्री छेदीलाल मौर्य" },
-      { hi: "राजेन्द्र प्रसाद सिंह", en: "Rajendra Prasad Singh", father: "श्री भवानी सिंह" },
-      { hi: "अजय कुमार पटेल", en: "Ajay Kumar Patel", father: "श्री शिवकुमार पटेल" },
-      { hi: "संतोष कुमार द्विवेदी", en: "Santosh Kumar Dwivedi", father: "श्री पं. भोलानाथ" },
-      { hi: "कमलेश कुमार पाल", en: "Kamlesh Kumar Pal", father: "श्री रामअवतार पाल" },
-      { hi: "प्रदीप कुमार गुप्ता", en: "Pradeep Kumar Gupta", father: "श्री बद्रीप्रसाद गुप्ता" },
-      { hi: "रामसेवक निषाद", en: "Ramsewak Nishad", father: "श्री जगमोहन निषाद" },
-    ];
-
-    const cropTypes = [
-      { hi: "कृषि भूमि (धान व गेहूँ द्विफसली)", en: "Agricultural (Paddy & Wheat)", isForSale: true },
-      { hi: "उद्यान भूमि (अमरूद व आम बागवानी)", en: "Orchard Land (Guava & Mango)", isForSale: false },
-      { hi: "उपजाऊ कृषि भूमि (सरसों व चना)", en: "Fertile Cropland (Mustard & Gram)", isForSale: true },
-      { hi: "सड़क किनारे व्यावसायिक/कृषि भूमि", en: "Commercial Frontage / Agricultural", isForSale: false },
-      { hi: "सिंचित कृषि भूमि (नहर कमांड क्षेत्र)", en: "Irrigated Farmland (Canal Command)", isForSale: true },
-    ];
-
-    const deltaLat = 0.00045;
-    const deltaLng = 0.00055;
-    const list = [];
-
-    for (let i = 1; i <= 15; i++) {
-      const kNum = 100 + i;
-      const farmer = farmerNames[(i - 1) % farmerNames.length];
-      const crop = cropTypes[(i - 1) % cropTypes.length];
-
-      const row = ((i - 1) % 4) - 1.5;
-      const col = Math.floor((i - 1) / 4) - 1.5;
-      const pCenterLat = parseFloat((lat + row * deltaLat * 1.25).toFixed(6));
-      const pCenterLng = parseFloat((lng + col * deltaLng * 1.25).toFixed(6));
-
-      const pCoords = [
-        [parseFloat((pCenterLat + deltaLat / 2).toFixed(6)), parseFloat((pCenterLng - deltaLng / 2).toFixed(6))],
-        [parseFloat((pCenterLat + deltaLat / 2).toFixed(6)), parseFloat((pCenterLng + deltaLng / 2).toFixed(6))],
-        [parseFloat((pCenterLat - deltaLat / 2).toFixed(6)), parseFloat((pCenterLng + deltaLng / 2).toFixed(6))],
-        [parseFloat((pCenterLat - deltaLat / 2).toFixed(6)), parseFloat((pCenterLng - deltaLng / 2).toFixed(6))],
-      ];
-
-      const sqft = 2400 + ((i * 370) % 3500);
-      const bigha = (sqft / 27225).toFixed(3);
-      const biswa = (sqft / 1361.25).toFixed(1);
-      const ha = (sqft / 107639.1).toFixed(4);
-
-      list.push({
-        id: `${vCode || "162100"}-${kNum}`,
-        khasraNumber: `${kNum}`,
-        khataNumber: `004${10 + i}`,
-        registryId: `UP-REV-${dist.slice(0, 3).toUpperCase()}-${kNum}`,
-        village: vName,
-        villageHi: vHi || vName,
-        tehsil: teh,
-        block: blk || teh,
-        district: dist,
-        pinCode: pin || resolvedPincode || "210001",
-        ownerName: farmer.hi,
-        ownerNameEn: farmer.en,
-        fatherName: farmer.father,
-        areaSqFt: sqft,
-        bighaBiswa: `${bigha} बीघा (${biswa} बिस्वा)`,
-        bighaBiswaEn: `${bigha} Bigha (${biswa} Biswa)`,
-        hectare: ha,
-        polygonCoords: pCoords,
-        center: [pCenterLat, pCenterLng],
-        dimensions: {
-          north: "164.2 ft (50.0m)",
-          south: "164.2 ft (50.0m)",
-          east: "180.4 ft (55.0m)",
-          west: "180.4 ft (55.0m)",
-        },
-        status: i === 4 ? "Disputed" : i === 7 ? "Pending" : "Verified",
-        isForSale: crop.isForSale,
-        marketPrice: 2200000 + i * 250000,
-        circleRate: 1600000 + i * 180000,
-        priceEth: (0.8 + i * 0.12).toFixed(2),
-        priceMatic: (1200 + i * 150).toFixed(0),
-        govtRatePerSqFt: 1200,
-        landType: crop.hi,
-        landTypeEn: crop.en,
-        rwaTokenId: `${88100 + i}`,
-        fasliYear: "1431-1436 (फसली)",
-        ownerWallet: `0x${(1000000000000000000000000000000000000000n + BigInt(i)).toString(16)}`,
-        bankLienStatus: i === 3 ? "ऋण सक्रिय (SBI KCC)" : "ऋण-मुक्त (Nil Lien)",
-        bankLienDetail: i === 3 ? "₹2.5 लाख KCC ऋण स्टेट बैंक" : "CERSAI भारमुक्त प्रमाणपत्र",
-        disputeRegistry: i === 4 ? "दीवानी वाद विचाराधीन" : "निर्विरोध (Zero Disputes)",
-        disputeDetail: i === 4 ? "न्यायालय तहसीलदार स्थगन आदेश" : "उच्च न्यायालय उ.प्र. संपुष्ट",
-        chauhaddi: {
-          north: `गाटा सं. ${kNum - 1} (चक मार्ग 4.0 मीटर)`,
-          south: `गाटा सं. ${kNum + 1} (निजी कृषि भूमि)`,
-          east: `गाटा सं. ${kNum + 2} (पक्का सीमांकन)`,
-          west: "शासकीय नाली / मुख्य संपर्क मार्ग",
-        },
-      });
-    }
-    return list;
-  };
 
   // Administrative Hierarchy Lookups
   const availableDistricts = Object.keys(UP_ADMIN_HIERARCHY);
@@ -524,6 +428,9 @@ export default function MapExplorer({
     setResolvedPincode("");
     setLiveApiStatus(null);
     setApiErrorMessage("");
+    setKhasraInput("");
+    setActiveKhasraHistory(null);
+    setCopiedDetails(false);
 
     if (!newDistrict) {
       setActiveStepOpen(null);
@@ -652,6 +559,9 @@ export default function MapExplorer({
     setSelectedParcelId("");
     setHighlightedParcelId("");
     setApiErrorMessage("");
+    setKhasraInput("");
+    setActiveKhasraHistory(null);
+    setCopiedDetails(false);
 
     if (!newTehsil) {
       setAvailableBlocks([]);
@@ -762,6 +672,9 @@ export default function MapExplorer({
     setSelectedParcelId("");
     setHighlightedParcelId("");
     setApiErrorMessage("");
+    setKhasraInput("");
+    setActiveKhasraHistory(null);
+    setCopiedDetails(false);
 
     if (!newBlock) {
       setTotalTehsilVillages(0);
@@ -790,6 +703,7 @@ export default function MapExplorer({
     const vHi = typeof village === "object" ? ((village.nameHi || vName).replace(/\s*\([^)]*\)/g, "").trim() || vName) : vName;
     const vCode = typeof village === "object" ? String(village.code || village.lgdCode || "162100") : "162100";
     const vBlk = toCleanEnglish(village.block || selectedBlock || cleanTehsil) || cleanTehsil;
+    const reqKhasra = normalizeKhasraKey(village.khasra || village.khasraNumber || "");
     const hasExactCoords =
       typeof village === "object" &&
       Number.isFinite(Number(village.lat ?? village.center?.[0])) &&
@@ -807,19 +721,78 @@ export default function MapExplorer({
     setIsVillageDropdownOpen(false);
     setActiveStepOpen(null);
     setApiErrorMessage("");
+    setActiveDossier(null);
+    setActiveKhasraHistory(null);
+    setActiveVillageParcels([]);
+    setSelectedParcelId("");
+    setHighlightedParcelId("");
+    setKhasraInput(reqKhasra);
+    setCopiedDetails(false);
 
-    // Fetch Atomic Live Village Dossier (Photon + India Post + Open-Meteo + Overpass)
+    // Fetch Atomic Live Village Dossier (Tier 1 registered records + Tier 2 Photon/India Post/Overpass live GIS)
     setIsLiveLoading(true);
     setLiveLoadingText(`ग्राम ${vHi} (${cleanDistrict}) का लाइव GIS, पिनकोड व भू-मानचित्र लोड हो रहा है...`);
+
+    const applyResolvedVillageDossier = async (d, isDirectBrowser = false) => {
+      setActiveDossier(d);
+      setSelectedVillage(d.village);
+      setSelectedVillageObj({
+        nameEn: d.village,
+        nameHi: d.villageHi,
+        displayName: d.displayName,
+        pincode: d.pincode,
+        lat: d.lat,
+        lng: d.lng,
+        block: d.block,
+      });
+      setResolvedPincode(d.pincode);
+      setActiveVillageParcels(d.parcels || []);
+
+      const ap = d.activeParcel;
+      if (ap && ap.khasraNumber) {
+        setSelectedParcelId(ap.khasraNumber);
+        setHighlightedParcelId(ap.khasraNumber);
+      } else {
+        setSelectedParcelId("");
+        setHighlightedParcelId("");
+      }
+
+      if (mapInstanceRef.current && d.lat && d.lng) {
+        mapInstanceRef.current.flyTo([d.lat, d.lng], 15.5, { duration: 1.5 });
+      }
+
+      if (d.isRegisteredRecord && ap?.khasraNumber) {
+        const directH = LiveLocationService.buildDirectBrowserKhasraHistory({
+          district: d.district || cleanDistrict,
+          tehsil: d.tehsil || cleanTehsil,
+          block: d.block || vBlk,
+          village: d.village,
+          khasraNo: ap.khasraNumber,
+          pincode: d.pincode,
+          postOfficeName: d.postOfficeName,
+        });
+        setActiveKhasraHistory(directH?.isRegisteredRecord ? directH : null);
+      } else {
+        setActiveKhasraHistory(null);
+      }
+
+      setApiErrorMessage("");
+      setSearchNotification(
+        language === "hi"
+          ? `📍 ग्राम ${d.villageHi} (${d.village}) • पिनकोड: ${d.pincode} • लाइव GIS मानचित्र लोड`
+          : `📍 Village ${d.village} • PIN: ${d.pincode} • Live GIS Map Loaded`
+      );
+      setTimeout(() => setSearchNotification(""), 4500);
+    };
 
     try {
       const res = await fetch(
         getApiUrl(
           `bhulekh/live-village-dossier?district=${encodeURIComponent(cleanDistrict)}&tehsil=${encodeURIComponent(
             cleanTehsil
-          )}&block=${encodeURIComponent(vBlk)}&village=${encodeURIComponent(vName)}&khasra=104${
-            lat !== "" && lng !== "" ? `&lat=${lat}&lng=${lng}` : ""
-          }${forceRefresh ? "&refresh=1" : ""}`
+          )}&block=${encodeURIComponent(vBlk)}&village=${encodeURIComponent(vName)}&khasra=${encodeURIComponent(
+            reqKhasra
+          )}${lat !== "" && lng !== "" ? `&lat=${lat}&lng=${lng}` : ""}${forceRefresh ? "&refresh=1" : ""}`
         ),
         { signal }
       );
@@ -832,84 +805,14 @@ export default function MapExplorer({
       }
 
       if (data.success && data.dossier) {
-        const d = data.dossier;
-        setActiveDossier(d);
-        setSelectedVillage(d.village);
-        setSelectedVillageObj({
-          nameEn: d.village,
-          nameHi: d.villageHi,
-          displayName: d.displayName,
-          pincode: d.pincode,
-          lat: d.lat,
-          lng: d.lng,
-          block: d.block,
-        });
-        setResolvedPincode(d.pincode);
-        setActiveVillageParcels(d.parcels || []);
-        setSelectedParcelId(d.khasra || "104");
-        setHighlightedParcelId(d.khasra || "104");
-
-        // Immediately fly satellite map to exact verified village coordinates (zoom 15.5)
-        if (mapInstanceRef.current && d.lat && d.lng) {
-          mapInstanceRef.current.flyTo([d.lat, d.lng], 15.5, { duration: 1.6 });
-        }
-
-        // Fetch verified 1995-2026 Khasra Ownership History & Marketplace status
-        fetch(
-          getApiUrl(
-            `bhulekh/khasra-history?district=${encodeURIComponent(
-              d.district || selectedDistrict
-            )}&tehsil=${encodeURIComponent(d.tehsil || selectedTehsil)}&block=${encodeURIComponent(
-              d.block || selectedBlock || selectedTehsil
-            )}&village=${encodeURIComponent(d.village)}&khasraNo=${encodeURIComponent(d.khasra || "104")}&lat=${d.lat || ""}&lng=${d.lng || ""}`
-          )
-        )
-          .then((r) => {
-            if (!r.ok) throw new Error(`HTTP ${r.status}`);
-            return r.json();
-          })
-          .then((hData) => {
-            if (hData.success) {
-              setActiveKhasraHistory(hData);
-            } else {
-              const directH = LiveLocationService.buildDirectBrowserKhasraHistory({
-                district: d.district || selectedDistrict,
-                tehsil: d.tehsil || selectedTehsil,
-                block: d.block || selectedBlock || selectedTehsil,
-                village: d.village,
-                khasraNo: d.khasra || "104",
-                pincode: d.pincode,
-              });
-              setActiveKhasraHistory(directH);
-            }
-          })
-          .catch(() => {
-            const directH = LiveLocationService.buildDirectBrowserKhasraHistory({
-              district: d.district || selectedDistrict,
-              tehsil: d.tehsil || selectedTehsil,
-              block: d.block || selectedBlock || selectedTehsil,
-              village: d.village,
-              khasraNo: d.khasra || "104",
-              pincode: d.pincode,
-            });
-            setActiveKhasraHistory(directH);
-          });
-
-        setApiErrorMessage("");
-        setSearchNotification(
-          language === "hi"
-            ? `📍 ग्राम ${d.villageHi} (${d.village}) • पिनकोड: ${d.pincode} • भूलेख व खतौनी लाइव लोड हो गए`
-            : `📍 Village ${d.village} • PIN: ${d.pincode} • Khatauni & Khasra loaded live`
-        );
-        setTimeout(() => setSearchNotification(""), 4500);
+        await applyResolvedVillageDossier(data.dossier, false);
       } else {
-        // Fallback: Direct Browser Live-API Resolution
         const fallbackDossier = await LiveLocationService.buildDirectBrowserVillageDossier({
           district: cleanDistrict,
           tehsil: cleanTehsil,
           block: vBlk,
           village: vName,
-          khasra: "104",
+          khasra: reqKhasra,
           forceRefresh,
         });
         if (fallbackDossier?.apiStatus) {
@@ -917,41 +820,7 @@ export default function MapExplorer({
         }
 
         if (fallbackDossier?.success && fallbackDossier.dossier) {
-          const d = fallbackDossier.dossier;
-          setActiveDossier(d);
-          setSelectedVillage(d.village);
-          setSelectedVillageObj({
-            nameEn: d.village,
-            nameHi: d.villageHi,
-            displayName: d.displayName,
-            pincode: d.pincode,
-            lat: d.lat,
-            lng: d.lng,
-            block: d.block,
-          });
-          setResolvedPincode(d.pincode);
-          setActiveVillageParcels(d.parcels || []);
-          setSelectedParcelId("104");
-          setHighlightedParcelId("104");
-          const directH = LiveLocationService.buildDirectBrowserKhasraHistory({
-            district: d.district || selectedDistrict,
-            tehsil: d.tehsil || selectedTehsil,
-            block: d.block || selectedBlock || selectedTehsil,
-            village: d.village,
-            khasraNo: "104",
-            pincode: d.pincode,
-          });
-          setActiveKhasraHistory(directH);
-          if (mapInstanceRef.current && d.lat && d.lng) {
-            mapInstanceRef.current.flyTo([d.lat, d.lng], 15.5, { duration: 1.6 });
-          }
-          setApiErrorMessage("");
-          setSearchNotification(
-            language === "hi"
-              ? `🌐 ब्राउज़र द्वारा सीधा लाइव डेटा लोड: ग्राम ${d.villageHi} • पिनकोड: ${d.pincode}`
-              : `🌐 Direct Browser Live Data: Village ${d.village} • PIN: ${d.pincode}`
-          );
-          setTimeout(() => setSearchNotification(""), 4500);
+          await applyResolvedVillageDossier(fallbackDossier.dossier, true);
         } else {
           setApiErrorMessage(data?.error || "लाइव सरकारी API से ग्राम का डोज़ियर प्राप्त करने में विफलता");
         }
@@ -965,51 +834,17 @@ export default function MapExplorer({
             tehsil: cleanTehsil,
             block: vBlk,
             village: vName,
-            khasra: "104",
+            khasra: reqKhasra,
             forceRefresh,
           });
           if (fallbackDossier?.apiStatus) {
             setLiveApiStatus({ ...fallbackDossier.apiStatus, fromCache: fallbackDossier.fromCache });
           }
           if (fallbackDossier?.success && fallbackDossier.dossier) {
-            const d = fallbackDossier.dossier;
-            setActiveDossier(d);
-            setSelectedVillage(d.village);
-            setSelectedVillageObj({
-              nameEn: d.village,
-              nameHi: d.villageHi,
-              displayName: d.displayName,
-              pincode: d.pincode,
-              lat: d.lat,
-              lng: d.lng,
-              block: d.block,
-            });
-            setResolvedPincode(d.pincode);
-            setActiveVillageParcels(d.parcels || []);
-            setSelectedParcelId("104");
-            setHighlightedParcelId("104");
-            const directH = LiveLocationService.buildDirectBrowserKhasraHistory({
-              district: d.district || selectedDistrict,
-              tehsil: d.tehsil || selectedTehsil,
-              block: d.block || selectedBlock || selectedTehsil,
-              village: d.village,
-              khasraNo: "104",
-              pincode: d.pincode,
-            });
-            setActiveKhasraHistory(directH);
-            if (mapInstanceRef.current && d.lat && d.lng) {
-              mapInstanceRef.current.flyTo([d.lat, d.lng], 15.5, { duration: 1.6 });
-            }
-            setApiErrorMessage("");
-            setSearchNotification(
-              language === "hi"
-                ? `🌐 ब्राउज़र द्वारा सीधा लाइव डेटा लोड: ग्राम ${d.villageHi} • पिनकोड: ${d.pincode}`
-                : `🌐 Direct Browser Live Data: Village ${d.village} • PIN: ${d.pincode}`
-            );
-            setTimeout(() => setSearchNotification(""), 4500);
+            await applyResolvedVillageDossier(fallbackDossier.dossier, true);
           }
         } catch (errFallback) {
-          setApiErrorMessage(`गाटा संख्या खोज में लाइव API विफलता: ${errFallback.message}`);
+          setApiErrorMessage(`गाँव खोज में लाइव API विफलता: ${errFallback.message}`);
         }
       }
     } finally {
@@ -1212,112 +1047,134 @@ export default function MapExplorer({
       group.addLayer(landmark);
     }
 
-    // Draw All Cadastral Khets
+    // Draw All Cadastral Khets & Live Overpass GIS Polygons
     currentParcels.forEach((p) => {
-      const isSelected = p.id === selectedParcelId;
-      const isHighlighted = p.id === highlightedParcelId;
-      const isDimmed = (selectedParcelId || highlightedParcelId) && !isSelected && !isHighlighted;
+      const hasPoly = Array.isArray(p.polygonCoords) && p.polygonCoords.length >= 3;
+      const isGisOnly = Boolean(p.isGisReferenceOnly || p.status === "GIS_BOUNDARY");
+      const isTier3Unregistered = p.isRegisteredRecord === false && Boolean(p.khasraNumber);
+      const isSelected = !isGisOnly && p.id === selectedParcelId;
+      const isHighlighted = !isGisOnly && p.id === highlightedParcelId;
+      const isDimmed = !isGisOnly && (selectedParcelId || highlightedParcelId) && !isSelected && !isHighlighted;
 
-      let color = "#3b82f6";
-      let fillColor = "#3b82f6";
+      let color = isGisOnly ? "#0284c7" : isTier3Unregistered ? "#f59e0b" : "#3b82f6";
+      let fillColor = isGisOnly ? "#0ea5e9" : isTier3Unregistered ? "#f59e0b" : "#3b82f6";
 
-      if (p.isForSale) {
-        color = "#10b981";
-        fillColor = "#10b981";
-      } else if (p.status === "Disputed") {
-        color = "#ef4444";
-        fillColor = "#ef4444";
-      } else if (p.status === "Pending") {
-        color = "#f59e0b";
-        fillColor = "#f59e0b";
-      } else if (p.status === "Govt Land") {
-        color = "#6366f1";
-        fillColor = "#6366f1";
+      if (!isGisOnly && !isTier3Unregistered) {
+        if (p.isForSale) {
+          color = "#10b981";
+          fillColor = "#10b981";
+        } else if (p.status === "Disputed") {
+          color = "#ef4444";
+          fillColor = "#ef4444";
+        } else if (p.status === "Pending") {
+          color = "#f59e0b";
+          fillColor = "#f59e0b";
+        } else if (p.status === "Govt Land") {
+          color = "#6366f1";
+          fillColor = "#6366f1";
+        }
+        if (isHighlighted || isSelected) {
+          color = "#f59e0b";
+        }
       }
 
-      // If highlighted by Khasra search or GPS proximity, apply vibrant golden highlight
-      if (isHighlighted || isSelected) {
-        color = "#f59e0b";
-      }
-
-      const polygon = L.polygon(p.polygonCoords, {
-        color: isHighlighted ? "#f59e0b" : isSelected ? "#10b981" : isDimmed ? "#94a3b8" : color,
-        weight: isHighlighted ? 5 : isSelected ? 4 : isDimmed ? 1.5 : 2,
-        fillColor: isHighlighted ? "#f59e0b" : isSelected ? "#10b981" : isDimmed ? "#64748b" : fillColor,
-        fillOpacity: isHighlighted ? 0.60 : isSelected ? 0.50 : isDimmed ? 0.15 : 0.25,
-        dashArray: isHighlighted ? "8, 6" : p.status === "Pending" ? "6, 6" : null,
-        className: isHighlighted ? "khet-highlighted-polygon" : "",
-      });
-
-      polygon.on("click", () => {
-        setSelectedDistrict(p.district);
-        setSelectedTehsil(p.tehsil);
-        setSelectedVillage(p.village);
-        setSelectedParcelId(p.id);
-        setHighlightedParcelId(p.id);
-        mapInstanceRef.current?.flyTo([p.center[0] + 0.0003, p.center[1]], 17.2, { duration: 0.8 });
-      });
-
-      // Hover tooltip for non-selected plots (clean, zero overlapping permanent labels)
-      if (!isSelected && !isHighlighted) {
-        const hoverOwner = language === "hi"
-          ? (p.ownerName || "काश्तकार")
-          : (p.ownerNameEn || p.ownerName || "Farmer");
-        const hoverArea = p.areaHectare || (p.areaSqFt ? (p.areaSqFt / 107639.1).toFixed(4) : "0.022");
-        polygon.bindTooltip(
-          `<div style="font-family: inherit; font-size: 11px; font-weight: 700; padding: 3px 8px; color: #0f172a; text-align: center;">
-            <span style="color: #047857;">गाटा #${p.khasraNumber}</span> • ${hoverOwner} (${hoverArea} Ha)
-          </div>`,
-          { permanent: false, direction: "center", className: "cadastre-hover-tooltip" }
-        );
-      }
-
-      group.addLayer(polygon);
-
-      // Plot Pin tag for Highlighted or Selected Khet (Matches Citizen Screenshot)
-      if (isHighlighted || isSelected) {
-        const pinArea = language === "hi" ? (p.bighaBiswa || `${p.areaSqFt} sq.ft`) : (p.bighaBiswaEn || `${p.areaSqFt} sq.ft`);
-
-        const pinIcon = L.divIcon({
-          className: "custom-plot-label",
-          html: `
-            <div style="transform: translate(-50%, -50%); min-width: 175px; pointer-events: auto; cursor: pointer;">
-              <div style="background: rgba(6, 78, 59, 0.96); border: 2px solid #10b981; border-radius: 8px; padding: 4px 10px; color: #fff; text-align: center; box-shadow: 0 6px 20px rgba(0,0,0,0.6); white-space: nowrap;">
-                <div style="font-weight: 900; font-size: 11.5px; color: #6ee7b7; display: flex; align-items: center; justify-content: center; gap: 5px;">
-                  <span>गाटा संख्या #${p.khasraNumber}</span>
-                  <span style="font-size: 9px; font-weight: 700; background: #047857; padding: 1px 6px; border-radius: 4px; color: #a7f3d0; border: 1px solid #059669;">
-                    ✓ प्रमाणित खेत
-                  </span>
-                </div>
-                <div style="font-size: 9.5px; color: #e2e8f0; font-weight: 700; margin-top: 2px;">
-                  ${pinArea} (${p.areaSqFt?.toLocaleString() || '2,400'} Sq.Ft) • ${p.areaHectare || (p.areaSqFt / 107639.1).toFixed(4)} Ha
-                </div>
-              </div>
-            </div>
-          `,
-          iconSize: [175, 45],
-          iconAnchor: [87, 22],
+      if (hasPoly) {
+        const polygon = L.polygon(p.polygonCoords, {
+          color: isGisOnly ? "#0ea5e9" : isHighlighted ? "#f59e0b" : isSelected ? "#10b981" : isDimmed ? "#94a3b8" : color,
+          weight: isGisOnly ? 1.8 : isHighlighted ? 5 : isSelected ? 4 : isDimmed ? 1.5 : 2,
+          fillColor: isGisOnly ? "#38bdf8" : isHighlighted ? "#f59e0b" : isSelected ? "#10b981" : isDimmed ? "#64748b" : fillColor,
+          fillOpacity: isGisOnly ? 0.16 : isHighlighted ? 0.55 : isSelected ? 0.48 : isDimmed ? 0.15 : 0.25,
+          dashArray: isGisOnly ? "4, 4" : isHighlighted ? "8, 6" : p.status === "Pending" ? "6, 6" : null,
+          className: isHighlighted ? "khet-highlighted-polygon" : "",
         });
+
+        if (isGisOnly) {
+          polygon.bindTooltip(
+            `<div style="font-family: inherit; font-size: 11px; font-weight: 700; padding: 3px 8px; color: #0f172a; text-align: center;">
+              <span style="color: #0284c7;">लाइव OSM भू-सीमा (Overpass GIS)</span> • ${p.village || ""}
+            </div>`,
+            { permanent: false, direction: "center", className: "cadastre-hover-tooltip" }
+          );
+        } else {
+          polygon.on("click", () => {
+            if (p.district) setSelectedDistrict(p.district);
+            if (p.tehsil) setSelectedTehsil(p.tehsil);
+            if (p.village) setSelectedVillage(p.village);
+            setSelectedParcelId(p.id);
+            setHighlightedParcelId(p.id);
+            if (p.center?.[0] && p.center?.[1]) {
+              mapInstanceRef.current?.flyTo([p.center[0] + 0.0003, p.center[1]], 17.2, { duration: 0.8 });
+            }
+          });
+
+          if (!isSelected && !isHighlighted) {
+            const hoverLabel = isTier3Unregistered
+              ? `गाटा #${p.khasraNumber} • Live GIS (UP Bhulekh देखें)`
+              : `<span style="color: #047857;">गाटा #${p.khasraNumber}</span> • ${
+                  language === "hi" ? (p.ownerName || "पंजीकृत खातेदार") : (p.ownerNameEn || p.ownerName || "Registered Owner")
+                }`;
+            polygon.bindTooltip(
+              `<div style="font-family: inherit; font-size: 11px; font-weight: 700; padding: 3px 8px; color: #0f172a; text-align: center;">${hoverLabel}</div>`,
+              { permanent: false, direction: "center", className: "cadastre-hover-tooltip" }
+            );
+          }
+        }
+
+        group.addLayer(polygon);
+      }
+
+      // Highlight pin for selected Tier-1 parcel OR searched Tier-3 plot coordinates
+      if ((isHighlighted || isSelected) && Array.isArray(p.center) && p.center.length === 2) {
+        const pinIcon = isTier3Unregistered
+          ? L.divIcon({
+              className: "custom-plot-label",
+              html: `
+                <div style="transform: translate(-50%, -50%); min-width: 210px; pointer-events: auto; cursor: pointer;">
+                  <div style="background: rgba(120, 53, 15, 0.96); border: 2px solid #f59e0b; border-radius: 8px; padding: 5px 10px; color: #fff; text-align: center; box-shadow: 0 6px 20px rgba(0,0,0,0.6); white-space: nowrap;">
+                    <div style="font-weight: 900; font-size: 11.5px; color: #fde68a;">
+                      गाटा संख्या #${p.khasraNumber} • Live GIS
+                    </div>
+                    <div style="font-size: 9.5px; color: #fef3c7; font-weight: 700; margin-top: 2px;">
+                      ${p.village} (${p.district}) • PIN: ${p.pincode || "—"}
+                    </div>
+                  </div>
+                </div>
+              `,
+              iconSize: [210, 46],
+              iconAnchor: [105, 23],
+            })
+          : L.divIcon({
+              className: "custom-plot-label",
+              html: `
+                <div style="transform: translate(-50%, -50%); min-width: 175px; pointer-events: auto; cursor: pointer;">
+                  <div style="background: rgba(6, 78, 59, 0.96); border: 2px solid #10b981; border-radius: 8px; padding: 4px 10px; color: #fff; text-align: center; box-shadow: 0 6px 20px rgba(0,0,0,0.6); white-space: nowrap;">
+                    <div style="font-weight: 900; font-size: 11.5px; color: #6ee7b7; display: flex; align-items: center; justify-content: center; gap: 5px;">
+                      <span>गाटा संख्या #${p.khasraNumber}</span>
+                      <span style="font-size: 9px; font-weight: 700; background: #047857; padding: 1px 6px; border-radius: 4px; color: #a7f3d0; border: 1px solid #059669;">
+                        ✓ प्रमाणित खेत
+                      </span>
+                    </div>
+                    <div style="font-size: 9.5px; color: #e2e8f0; font-weight: 700; margin-top: 2px;">
+                      ${language === "hi" ? (p.bighaBiswa || `${p.areaSqFt} sq.ft`) : (p.bighaBiswaEn || `${p.areaSqFt} sq.ft`)} (${p.areaSqFt?.toLocaleString() || "2,400"} Sq.Ft)
+                    </div>
+                  </div>
+                </div>
+              `,
+              iconSize: [175, 45],
+              iconAnchor: [87, 22],
+            });
 
         const pinMarker = L.marker(p.center, { icon: pinIcon });
-        pinMarker.on("click", () => {
-          setSelectedDistrict(p.district);
-          setSelectedTehsil(p.tehsil);
-          setSelectedVillage(p.village);
-          setSelectedParcelId(p.id);
-          setHighlightedParcelId(p.id);
-          mapInstanceRef.current?.flyTo([p.center[0] + 0.0003, p.center[1]], 17.2, { duration: 0.8 });
-        });
         group.addLayer(pinMarker);
 
-        // Render 4 Edge Measurement Badges on Highlighted/Selected Farm Boundary
-        const coords = p.polygonCoords;
-        if (coords && coords.length >= 4) {
+        // Edge badges only for Tier-1 verified cadastral boundaries
+        if (!isTier3Unregistered && hasPoly && p.polygonCoords.length >= 4) {
+          const coords = p.polygonCoords;
           const edges = [
-            { label: language === "hi" ? "उत्तर (North)" : "North", val: p.dimensions?.north || "181 ft (55.17 m)", p1: coords[0], p2: coords[1], dir: "N" },
-            { label: language === "hi" ? "पूर्व (East)" : "East", val: p.dimensions?.east || "164 ft (49.98 m)", p1: coords[1], p2: coords[2], dir: "E" },
-            { label: language === "hi" ? "दक्षिण (South)" : "South", val: p.dimensions?.south || "181 ft (55.17 m)", p1: coords[2], p2: coords[3], dir: "S" },
-            { label: language === "hi" ? "पश्चिम (West)" : "West", val: p.dimensions?.west || "164 ft (49.98 m)", p1: coords[3], p2: coords[0], dir: "W" },
+            { label: language === "hi" ? "उत्तर (North)" : "North", val: p.dimensions?.north || "181 ft (55.17 m)", p1: coords[0], p2: coords[1] },
+            { label: language === "hi" ? "पूर्व (East)" : "East", val: p.dimensions?.east || "164 ft (49.98 m)", p1: coords[1], p2: coords[2] },
+            { label: language === "hi" ? "दक्षिण (South)" : "South", val: p.dimensions?.south || "181 ft (55.17 m)", p1: coords[2], p2: coords[3] },
+            { label: language === "hi" ? "पश्चिम (West)" : "West", val: p.dimensions?.west || "164 ft (49.98 m)", p1: coords[3], p2: coords[0] },
           ];
 
           edges.forEach((edge) => {
@@ -1345,40 +1202,10 @@ export default function MapExplorer({
             });
             group.addLayer(edgeMarker);
           });
-
-          // Draw Chakroad at South Edge (Exact to Stitch Screenshot)
-          const southLat = Math.min(...coords.map((c) => c[0]));
-          const westLng = Math.min(...coords.map((c) => c[1]));
-          const eastLng = Math.max(...coords.map((c) => c[1]));
-          const northLat = Math.max(...coords.map((c) => c[0]));
-
-          const chakroadLine = L.polyline(
-            [
-              [southLat - 0.00035, westLng - 0.0012],
-              [southLat - 0.00035, eastLng + 0.0012],
-            ],
-            { color: "#eab308", weight: 3.5, dashArray: "8, 6", opacity: 0.95 }
-          );
-          group.addLayer(chakroadLine);
-
-          const chakroadMarker = L.marker([southLat - 0.00045, (westLng + eastLng) / 2], {
-            icon: L.divIcon({
-              className: "custom-chakroad-label",
-              html: `
-                <div style="transform: translate(-50%, -50%); color: #fef08a; font-weight: 800; font-size: 10px; letter-spacing: 0.04em; text-shadow: 0 1px 4px rgba(0,0,0,0.95); white-space: nowrap; background: rgba(0,0,0,0.75); padding: 1.5px 8px; border-radius: 4px; border: 1px dashed #eab308;">
-                  चकरोड 12 फ़ीट (Gram Panchayat Chakroad)
-                </div>
-              `,
-              iconSize: [210, 20],
-              iconAnchor: [105, 10],
-            }),
-            interactive: false,
-          });
-          group.addLayer(chakroadMarker);
         }
       }
     });
-  }, [selectedParcelId, highlightedParcelId, selectedDistrict, selectedVillage, language, activeVillageParcels]);
+  }, [selectedParcelId, highlightedParcelId, selectedDistrict, selectedVillage, language, activeVillageParcels, activeDossier]);
 
   // Dedicated Live GPS Location Visualizer on Leaflet Map
   const showUserLocationOnMap = (lat, lng, accuracy = 20, villageInfo = "") => {
@@ -1562,11 +1389,32 @@ export default function MapExplorer({
       block: blk,
       tehsil: teh,
       district: dist,
+      khasra: p.khasraNumber || p.id || "",
     });
   }, [externalInspectParcel]);
 
-  // 5. Khasra Search & Highlighting Handler (100% Live-First Dossier Resolution)
-  const handleKhasraSearch = async (searchKhasra) => {
+  const handleCopyPlotDetails = async (khasraOverride = "") => {
+    const kVal = khasraOverride || activeParcel?.khasraNumber || khasraInput || "—";
+    const summaryText = [
+      `District: ${activeDossier?.district || selectedDistrict || "—"}`,
+      `Tehsil: ${activeDossier?.tehsil || selectedTehsil || "—"}`,
+      `Block: ${activeDossier?.block || selectedBlock || "—"}`,
+      `Village: ${activeDossier?.village || selectedVillage || "—"}`,
+      `Khasra/Gata No.: ${kVal}`,
+      `PIN Code: ${activeDossier?.pincode || resolvedPincode || "—"}`,
+    ].join(" | ");
+    try {
+      await navigator.clipboard.writeText(summaryText);
+      setCopiedDetails(true);
+      setTimeout(() => setCopiedDetails(false), 2500);
+    } catch (e) {
+      console.warn("Clipboard unavailable:", e.message);
+    }
+  };
+
+  // 5. 3-Tier Honest Khasra Search & Highlighting Handler
+  // Tier 1: Exact registered match -> Tier 2: Live GIS + Postal -> Tier 3: Honest Unregistered + UP Bhulekh portal
+  const handleKhasraSearch = async (searchKhasra, forceRefresh = false) => {
     const raw = (searchKhasra || khasraInput).trim();
     if (!raw) return;
 
@@ -1586,135 +1434,112 @@ export default function MapExplorer({
     abortControllerRef.current = new AbortController();
     const { signal } = abortControllerRef.current;
 
-    const cleanK = raw
-      .replace(/^#/, "")
-      .replace(/^khasra\s*/i, "")
-      .replace(/^खसरा\s*/, "")
-      .trim();
+    const cleanK = normalizeKhasraKey(raw);
+    if (!cleanK) return;
 
-    const vName = activeDossier?.village || selectedVillage;
-    const vBlk = activeDossier?.block || selectedBlock || selectedTehsil;
-    const vTeh = activeDossier?.tehsil || selectedTehsil;
-    const vDist = activeDossier?.district || selectedDistrict;
-    const vLat = activeDossier?.lat || "";
-    const vLng = activeDossier?.lng || "";
+    const vName = toCleanEnglish(activeDossier?.village || selectedVillage);
+    const vBlk = toCleanEnglish(activeDossier?.block || selectedBlock || selectedTehsil) || toCleanEnglish(selectedTehsil);
+    const vTeh = toCleanEnglish(activeDossier?.tehsil || selectedTehsil);
+    const vDist = toCleanEnglish(activeDossier?.district || selectedDistrict);
+    const hasVillageCoords =
+      activeDossier?.lat &&
+      activeDossier?.lng &&
+      toCleanEnglish(activeDossier?.village || "").toLowerCase() === vName.toLowerCase();
+    const vLat = hasVillageCoords ? activeDossier.lat : "";
+    const vLng = hasVillageCoords ? activeDossier.lng : "";
 
+    setKhasraInput(cleanK);
+    setCopiedDetails(false);
+    setApiErrorMessage("");
     setIsLiveLoading(true);
-    setLiveLoadingText(`खसरा संख्या #${cleanK} का लाइव रिकॉर्ड निकाला जा रहा है...`);
+    setLiveLoadingText(
+      `खसरा/गाटा #${cleanK} (${vName}, ${vDist}) हेतु Tier-1 रजिस्ट्री व लाइव GIS (Photon + India Post + Overpass) खोजे जा रहे हैं...`
+    );
+
+    const applyKhasraLookupResult = (result) => {
+      if (result?.apiStatus) {
+        setLiveApiStatus({ ...result.apiStatus, fromCache: result.fromCache });
+        if (result.apiStatus.anyTimedOut && !result.isRegisteredRecord) {
+          setIsApiStatusOpen(true);
+        }
+      }
+
+      if (!result?.success || !result.dossier) {
+        throw new Error(result?.error || "Live lookup failed");
+      }
+
+      const d = result.dossier;
+      setActiveDossier(d);
+      setResolvedPincode(d.pincode || "");
+      setActiveVillageParcels(d.parcels || []);
+      setSelectedParcelId(cleanK);
+      setHighlightedParcelId(cleanK);
+      setActiveKhasraHistory(result.history?.isRegisteredRecord ? result.history : null);
+
+      if (mapInstanceRef.current && d.lat && d.lng) {
+        mapInstanceRef.current.flyTo([d.lat, d.lng], 16.5, { duration: 1.2 });
+      }
+
+      setApiErrorMessage("");
+      if (result.isRegisteredRecord) {
+        setSearchNotification(
+          language === "hi"
+            ? `✅ Tier-1 सत्यापित: गाटा सं. #${cleanK} (${d.village}) का पंजीकृत रिकॉर्ड मिला`
+            : `✅ Tier-1 Match: Khasra #${cleanK} (${d.village}) verified in BhumiChain registry`
+        );
+      } else {
+        setSearchNotification(
+          language === "hi"
+            ? `🌐 गाटा #${cleanK}: Live GIS लोड (पिन: ${d.pincode}) — स्वामित्व सत्यापन हेतु UP Bhulekh लिंक उपलब्ध`
+            : `🌐 Khasra #${cleanK}: Live GIS Verified (PIN: ${d.pincode}) — Check UP Bhulekh for official owner`
+        );
+      }
+      setTimeout(() => setSearchNotification(""), 5500);
+    };
 
     try {
       const res = await fetch(
         getApiUrl(
-          `bhulekh/live-village-dossier?district=${encodeURIComponent(
-            vDist
-          )}&tehsil=${encodeURIComponent(vTeh)}&block=${encodeURIComponent(
-            vBlk
-          )}&village=${encodeURIComponent(vName)}&khasra=${encodeURIComponent(cleanK)}&lat=${vLat}&lng=${vLng}`
+          `bhulekh/khasra-lookup?district=${encodeURIComponent(vDist)}&tehsil=${encodeURIComponent(
+            vTeh
+          )}&block=${encodeURIComponent(vBlk)}&village=${encodeURIComponent(
+            vName
+          )}&khasraNo=${encodeURIComponent(cleanK)}${
+            vLat !== "" && vLng !== "" ? `&lat=${vLat}&lng=${vLng}` : ""
+          }${forceRefresh ? "&refresh=1" : ""}`
         ),
         { signal }
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
-      if (data.success && data.dossier) {
-        setActiveDossier(data.dossier);
-        setSelectedParcelId(cleanK);
-        setHighlightedParcelId(cleanK);
-        setActiveVillageParcels(data.dossier.parcels || []);
-
-        if (mapInstanceRef.current && data.dossier.lat && data.dossier.lng) {
-          mapInstanceRef.current.flyTo([data.dossier.lat, data.dossier.lng], 16.5, { duration: 1.2 });
-        }
-
-        // Fetch verified 1995-2026 Khasra Ownership History & Marketplace status
-        fetch(
-          getApiUrl(
-            `bhulekh/khasra-history?district=${encodeURIComponent(
-              vDist
-            )}&tehsil=${encodeURIComponent(vTeh)}&block=${encodeURIComponent(
-              vBlk
-            )}&village=${encodeURIComponent(vName)}&khasraNo=${encodeURIComponent(cleanK)}&lat=${vLat}&lng=${vLng}`
-          )
-        )
-          .then((r) => {
-            if (!r.ok) throw new Error(`HTTP ${r.status}`);
-            return r.json();
-          })
-          .then((hData) => {
-            if (hData.success) {
-              setActiveKhasraHistory(hData);
-            } else {
-              const directH = LiveLocationService.buildDirectBrowserKhasraHistory({
-                district: vDist,
-                tehsil: vTeh,
-                block: vBlk,
-                village: vName,
-                khasraNo: cleanK,
-                pincode: data.dossier.pincode,
-              });
-              setActiveKhasraHistory(directH);
-            }
-          })
-          .catch(() => {
-            const directH = LiveLocationService.buildDirectBrowserKhasraHistory({
-              district: vDist,
-              tehsil: vTeh,
-              block: vBlk,
-              village: vName,
-              khasraNo: cleanK,
-              pincode: data.dossier.pincode,
-            });
-            setActiveKhasraHistory(directH);
-          });
-
-        setApiErrorMessage("");
-        setSearchNotification(
-          language === "hi"
-            ? `🎯 गाटा सं. #${cleanK} का लाइव भूलेख व खतौनी रिकॉर्ड प्राप्त हुआ`
-            : `🎯 Khasra #${cleanK} live record loaded`
-        );
-        setTimeout(() => setSearchNotification(""), 4500);
-      } else {
-        throw new Error(data?.error || "Dossier not found");
-      }
+      applyKhasraLookupResult(data);
     } catch (e) {
       if (e.name !== "AbortError") {
-        console.warn("Khasra search falling back to direct browser resolution:", e.message);
+        console.warn("Khasra lookup error, trying direct browser pipeline:", e.message);
         try {
-          const fallbackDossier = await LiveLocationService.buildDirectBrowserVillageDossier({
+          const dossierRes = await LiveLocationService.buildDirectBrowserVillageDossier({
             district: vDist,
             tehsil: vTeh,
             block: vBlk,
             village: vName,
             khasra: cleanK,
+            lat: vLat || 0,
+            lng: vLng || 0,
+            forceRefresh,
           });
-          if (fallbackDossier?.success && fallbackDossier.dossier) {
-            const d = fallbackDossier.dossier;
-            setActiveDossier(d);
-            setSelectedParcelId(cleanK);
-            setHighlightedParcelId(cleanK);
-            setActiveVillageParcels(d.parcels || []);
-            const directH = LiveLocationService.buildDirectBrowserKhasraHistory({
-              district: vDist,
-              tehsil: vTeh,
-              block: vBlk,
-              village: vName,
-              khasraNo: cleanK,
-              pincode: d.pincode,
-            });
-            setActiveKhasraHistory(directH);
-            if (mapInstanceRef.current && d.lat && d.lng) {
-              mapInstanceRef.current.flyTo([d.lat, d.lng], 16.5, { duration: 1.2 });
-            }
-            setApiErrorMessage("");
-            setSearchNotification(
-              language === "hi"
-                ? `🎯 गाटा सं. #${cleanK} का लाइव भूलेख व खतौनी रिकॉर्ड प्राप्त हुआ`
-                : `🎯 Khasra #${cleanK} live record loaded`
-            );
-            setTimeout(() => setSearchNotification(""), 4500);
-          }
+          const historyRes = LiveLocationService.buildDirectBrowserKhasraHistory({
+            district: vDist,
+            tehsil: vTeh,
+            block: vBlk,
+            village: vName,
+            khasraNo: cleanK,
+            pincode: dossierRes?.dossier?.pincode || "",
+            postOfficeName: dossierRes?.dossier?.postOfficeName || "",
+          });
+          applyKhasraLookupResult({ ...dossierRes, history: historyRes });
         } catch (errFallback) {
-          setApiErrorMessage(`गाटा संख्या खोज में लाइव API विफलता: ${errFallback.message}`);
+          setIsApiStatusOpen(true);
+          setApiErrorMessage(`गाटा #${cleanK} खोज में लाइव API विफलता: ${errFallback.message}`);
         }
       }
     } finally {
@@ -2339,24 +2164,11 @@ export default function MapExplorer({
                 onDistrictChange?.("Chitrakoot");
                 setSelectedTehsil("Rajapur");
                 setSelectedBlock("Ramnagar");
-                handleSelectVillage({ nameEn: "Bardwara", nameHi: "बरद्वारा", code: "172305", lat: 25.2850, lng: 81.1450, pincode: "210207", block: "Ramnagar", tehsil: "Rajapur", district: "Chitrakoot" });
+                handleSelectVillage({ nameEn: "Bardwara", nameHi: "बरद्वारा", code: "172305", lat: 25.2850, lng: 81.1450, pincode: "210207", block: "Ramnagar", tehsil: "Rajapur", district: "Chitrakoot", khasra: "104" });
               }}
               className="text-emerald-800 hover:underline font-bold whitespace-nowrap cursor-pointer text-xs"
             >
-              बरद्वारा (चित्रकूट / रामनगर • पिन: 210207)
-            </button>
-            <span className="text-gray-300">|</span>
-            <button
-              onClick={() => {
-                setSelectedDistrict("Banda");
-                onDistrictChange?.("Banda");
-                setSelectedTehsil("Baberu");
-                setSelectedBlock("Baberu");
-                handleSelectVillage({ nameEn: "Mau", nameHi: "मऊ", code: "162102", lat: 25.5512, lng: 80.7042, pincode: "210121", block: "Baberu", tehsil: "Baberu", district: "Banda" });
-              }}
-              className="text-emerald-800 hover:underline font-bold whitespace-nowrap cursor-pointer text-xs"
-            >
-              मऊ (बांदा / बबेरू • पिन: 210121)
+              बरद्वारा #104 (चित्रकूट • सत्यापित)
             </button>
             <span className="text-gray-300">|</span>
             <button
@@ -2365,11 +2177,24 @@ export default function MapExplorer({
                 onDistrictChange?.("Prayagraj");
                 setSelectedTehsil("Karchhana");
                 setSelectedBlock("Karchhana");
-                handleSelectVillage({ nameEn: "Naini", nameHi: "नैनी", code: "162098", lat: 25.3854, lng: 81.8682, pincode: "211008", block: "Karchhana", tehsil: "Karchhana", district: "Prayagraj" });
+                handleSelectVillage({ nameEn: "Naini", nameHi: "नैनी", code: "162101", lat: 25.4188, lng: 81.8637, pincode: "211008", block: "Karchhana", tehsil: "Karchhana", district: "Prayagraj", khasra: "105" });
               }}
               className="text-emerald-800 hover:underline font-bold whitespace-nowrap cursor-pointer text-xs"
             >
-              नैनी (प्रयागराज • पिन: 211008)
+              नैनी #105 (प्रयागराज • सत्यापित)
+            </button>
+            <span className="text-gray-300">|</span>
+            <button
+              onClick={() => {
+                setSelectedDistrict("Banda");
+                onDistrictChange?.("Banda");
+                setSelectedTehsil("Sadar");
+                setSelectedBlock("Badokhar Khurd");
+                handleSelectVillage({ nameEn: "Badokhar Khurd", nameHi: "बड़ोखर खुर्द", pincode: "210001", block: "Badokhar Khurd", tehsil: "Sadar", district: "Banda", khasra: "104" });
+              }}
+              className="text-amber-800 hover:underline font-bold whitespace-nowrap cursor-pointer text-xs"
+            >
+              बड़ोखर खुर्द #104 (बांदा • Live GIS)
             </button>
           </div>
           <span className="text-xs text-gray-500 hidden lg:inline font-semibold">
@@ -2523,13 +2348,13 @@ export default function MapExplorer({
                     onClick={() => {
                       setSelectedDistrict("Banda");
                       onDistrictChange?.("Banda");
-                      setSelectedTehsil("Baberu");
-                      setSelectedBlock("Baberu");
-                      handleSelectVillage({ nameEn: "Mau", nameHi: "मऊ", code: "162102", lat: 25.5512, lng: 80.7042, pincode: "210121", block: "Baberu", district: "Banda", tehsil: "Baberu" });
+                      setSelectedTehsil("Sadar");
+                      setSelectedBlock("Badokhar Khurd");
+                      handleSelectVillage({ nameEn: "Badokhar Khurd", nameHi: "बड़ोखर खुर्द", pincode: "210001", block: "Badokhar Khurd", tehsil: "Sadar", district: "Banda", khasra: "104" });
                     }}
-                    className="px-2.5 py-1 rounded-md bg-white border border-emerald-300 font-bold text-emerald-900 hover:bg-emerald-100 cursor-pointer shadow-2xs"
+                    className="px-2.5 py-1 rounded-md bg-white border border-amber-300 font-bold text-amber-900 hover:bg-amber-50 cursor-pointer shadow-2xs"
                   >
-                    मऊ (बांदा / बबेरू • पिन: 210121)
+                    बड़ोखर खुर्द #104 (बांदा / सदर • Live GIS)
                   </button>
                   <button
                     onClick={() => {
@@ -2537,18 +2362,207 @@ export default function MapExplorer({
                       onDistrictChange?.("Chitrakoot");
                       setSelectedTehsil("Rajapur");
                       setSelectedBlock("Ramnagar");
-                      handleSelectVillage({ nameEn: "Bardwara", nameHi: "बरद्वारा", code: "162104", lat: 25.1762, lng: 80.8654, pincode: "210207", block: "Ramnagar", district: "Chitrakoot", tehsil: "Rajapur" });
+                      handleSelectVillage({ nameEn: "Bardwara", nameHi: "बरद्वारा", code: "162104", lat: 25.2850, lng: 81.1450, pincode: "210207", block: "Ramnagar", district: "Chitrakoot", tehsil: "Rajapur", khasra: "104" });
                     }}
                     className="px-2.5 py-1 rounded-md bg-white border border-emerald-300 font-bold text-emerald-900 hover:bg-emerald-100 cursor-pointer shadow-2xs"
                   >
-                    बरद्वारा (चित्रकूट / राजापुर / रामनगर • पिन: 210207)
+                    बरद्वारा #104 (चित्रकूट • Tier-1 सत्यापित)
+                  </button>
+                  <button
+                    onClick={() => {
+                      setSelectedDistrict("Prayagraj");
+                      onDistrictChange?.("Prayagraj");
+                      setSelectedTehsil("Karchhana");
+                      setSelectedBlock("Karchhana");
+                      handleSelectVillage({ nameEn: "Naini", nameHi: "नैनी", code: "162101", lat: 25.4188, lng: 81.8637, pincode: "211008", block: "Karchhana", district: "Prayagraj", tehsil: "Karchhana", khasra: "105" });
+                    }}
+                    className="px-2.5 py-1 rounded-md bg-white border border-emerald-300 font-bold text-emerald-900 hover:bg-emerald-100 cursor-pointer shadow-2xs"
+                  >
+                    नैनी #105 (प्रयागराज • Tier-1 सत्यापित)
                   </button>
                 </div>
               </div>
             </div>
+          ) : !activeParcel || activeParcel.isRegisteredRecord === false ? (
+            /* TIER 3: HONEST LIVE GIS + OFFICIAL UP BHULEKH PORTAL GUIDANCE (ZERO FAKE DATA) */
+            <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+              {/* Top Header */}
+              <div className="p-4 border-b border-amber-200 bg-gradient-to-br from-amber-50/80 via-white to-sky-50/60 space-y-2 flex-shrink-0">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {activeParcel?.khasraNumber && (
+                        <span className="px-2 py-0.5 rounded bg-amber-600 text-white font-black text-xs">
+                          गाटा #{activeParcel.khasraNumber}
+                        </span>
+                      )}
+                      <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10.5px] font-extrabold">
+                        Live GIS Verified — Official UP Bhulekh Ownership Requires Government Portal Verification
+                      </span>
+                    </div>
+                    <h1 className="text-lg font-black text-gray-900 tracking-tight mt-1.5">
+                      {activeParcel?.khasraNumber
+                        ? `गाटा संख्या #${activeParcel.khasraNumber} — लाइव GIS सारांश`
+                        : `ग्राम ${activeDossier.villageHi || activeDossier.village} — लाइव GIS सारांश`}
+                    </h1>
+                    <p className="text-[11px] text-gray-600 font-medium mt-0.5">
+                      गाँव: <strong className="text-gray-900">{activeDossier.villageHi || activeDossier.village}</strong> • ब्लॉक: <strong className="text-gray-900">{activeDossier.block}</strong> • तहसील: <strong className="text-gray-900">{activeDossier.tehsil}</strong> • जनपद: <strong className="text-gray-900">{activeDossier.district}</strong>
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Scrollable Body */}
+              <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-3">
+                {/* Transparency Explanation */}
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 space-y-1">
+                  <div className="font-bold flex items-center space-x-1.5 text-amber-900">
+                    <ShieldCheck className="w-4 h-4 text-amber-700 flex-shrink-0" />
+                    <span>आधिकारिक भू-स्वामित्व पारदर्शिता सूचना (No Synthetic Owners)</span>
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-amber-900/90">
+                    {activeParcel?.khasraNumber
+                      ? `गाटा संख्या #${activeParcel.khasraNumber} BhumiChain के स्थानीय / ऑन-चेन रजिस्टर्ड डेटाबेस में नहीं मिला। गलत या नकली किसान का नाम दिखाने के बजाय लाइव GIS व डाक विवरण नीचे दिखाए गए हैं।`
+                      : `इस गाँव में अभी तक कोई पंजीकृत भू-अभिलेख नहीं है। ऊपर या नीचे गाटा/खसरा संख्या खोजें, अथवा UP Bhulekh पोर्टल पर आधिकारिक विवरण देखें।`}
+                  </p>
+                </div>
+
+                {/* Live Verified Village & Postal Telemetry Card */}
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
+                  <div className="flex items-center justify-between border-b border-slate-200 pb-1.5">
+                    <span className="font-bold text-gray-900 flex items-center space-x-1.5">
+                      <Wifi className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>लाइव GIS व भारतीय डाक सत्यापित विवरण</span>
+                    </span>
+                    <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">
+                      LIVE TELEMETRY
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 text-[11px]">
+                    <div className="p-2 rounded-lg bg-white border border-gray-200">
+                      <span className="text-[10px] text-gray-500 block">पिन कोड (India Post)</span>
+                      <span className="font-black text-emerald-800 font-mono text-sm">
+                        {activeDossier.pincode || resolvedPincode || "—"}
+                      </span>
+                      {activeDossier.postOfficeName && (
+                        <span className="text-[10px] text-gray-600 block truncate">
+                          {activeDossier.postOfficeName}
+                        </span>
+                      )}
+                    </div>
+                    <div className="p-2 rounded-lg bg-white border border-gray-200">
+                      <span className="text-[10px] text-gray-500 block">GPS निर्देशांक (Photon / GIS)</span>
+                      <span className="font-bold text-gray-900 font-mono text-xs">
+                        {Number(activeDossier.lat || 0).toFixed(5)}° N
+                      </span>
+                      <span className="font-bold text-gray-900 font-mono text-xs block">
+                        {Number(activeDossier.lng || 0).toFixed(5)}° E
+                      </span>
+                    </div>
+                    <div className="p-2 rounded-lg bg-white border border-gray-200">
+                      <span className="text-[10px] text-gray-500 block">प्रशासनिक क्षेत्र (Revenue Unit)</span>
+                      <span className="font-bold text-gray-900 block">
+                        {activeDossier.village}, {activeDossier.block}
+                      </span>
+                      <span className="text-[10px] text-gray-500 block">
+                        {activeDossier.tehsil}, {activeDossier.district} (UP)
+                      </span>
+                    </div>
+                    <div className="p-2 rounded-lg bg-white border border-gray-200">
+                      <span className="text-[10px] text-gray-500 block">Overpass उपग्रह भू-सीमाएं</span>
+                      <span className="font-bold text-sky-800 text-xs block">
+                        {activeDossier.farmlandPolygonCount || 0} कृषि पॉलीगॉन
+                      </span>
+                      <span className="text-[10px] text-gray-500 block">Esri Satellite पर दृश्य</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Inline Quick Khasra Search inside Drawer */}
+                <div className="p-2.5 rounded-xl bg-white border border-gray-200 flex items-center space-x-2 text-xs">
+                  <input
+                    type="text"
+                    value={khasraInput}
+                    onChange={(e) => setKhasraInput(e.target.value)}
+                    onKeyDown={(e) => e.key === "Enter" && handleKhasraSearch()}
+                    placeholder="गाटा / खसरा सं. लिखें (उदा. 104)"
+                    className="flex-1 bg-gray-50 border border-gray-300 rounded-lg px-2.5 py-1.5 text-xs font-bold text-gray-900 focus:outline-none focus:border-emerald-600"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleKhasraSearch()}
+                    className="px-3 py-1.5 rounded-lg bg-[#065f46] hover:bg-[#047857] text-white font-bold text-xs flex items-center space-x-1 cursor-pointer"
+                  >
+                    <Search className="w-3.5 h-3.5" />
+                    <span>खोजें</span>
+                  </button>
+                </div>
+
+                {/* Action 1: Check Official Khatauni on UP Bhulekh */}
+                <div className="space-y-2">
+                  <a
+                    href="https://upbhulekh.gov.in"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full py-2.5 px-3 rounded-xl bg-[#065f46] hover:bg-[#047857] text-white font-bold text-xs flex items-center justify-center space-x-2 shadow-sm transition-colors"
+                  >
+                    <ExternalLink className="w-4 h-4" />
+                    <span>Check Official Khatauni on UP Bhulekh</span>
+                  </a>
+
+                  {/* Action 2: Copy District/Tehsil/Village/Khasra Helper */}
+                  <button
+                    type="button"
+                    onClick={() => handleCopyPlotDetails(activeParcel?.khasraNumber || khasraInput)}
+                    className="w-full py-2 px-3 rounded-xl bg-white hover:bg-gray-50 text-gray-800 border border-gray-300 font-bold text-xs flex items-center justify-center space-x-2 shadow-2xs transition-colors cursor-pointer"
+                  >
+                    {copiedDetails ? (
+                      <>
+                        <Check className="w-4 h-4 text-emerald-600" />
+                        <span className="text-emerald-700">✓ Copied District/Tehsil/Village/Khasra!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-4 h-4 text-gray-600" />
+                        <span>Copy District / Tehsil / Village / Khasra</span>
+                      </>
+                    )}
+                  </button>
+
+                  {/* Action 3: Register This Plot on BhumiChain (Pre-filled Form) */}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenRegister?.({
+                        district: activeDossier.district,
+                        tehsil: activeDossier.tehsil,
+                        block: activeDossier.block,
+                        village: activeDossier.village,
+                        pincode: activeDossier.pincode !== "—" ? activeDossier.pincode : "",
+                        khasraNumber: activeParcel?.khasraNumber || khasraInput || "",
+                        lat: activeDossier.lat,
+                        lng: activeDossier.lng,
+                      })
+                    }
+                    className="w-full py-2.5 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs flex items-center justify-center space-x-2 shadow-sm transition-colors cursor-pointer"
+                  >
+                    <PlusCircle className="w-4 h-4 text-emerald-400" />
+                    <span>Register This Plot on BhumiChain</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Bottom Docked Strip */}
+              <div className="bg-amber-50 border-t border-amber-200 px-4 py-2 flex items-center justify-between text-[11px] font-semibold text-amber-950 flex-shrink-0">
+                <span className="truncate">लाइव GIS सत्यापित • आधिकारिक स्वामित्व हेतु UP Bhulekh</span>
+                <span className="text-[10px] bg-amber-200 text-amber-900 px-2 py-0.5 rounded-full font-bold ml-2 flex-shrink-0">
+                  Live GIS Mode
+                </span>
+              </div>
+            </div>
           ) : (
             <>
-              {/* Header */}
+              {/* Header (Tier-1 Verified Match) */}
           <div className="p-4 border-b border-gray-100 space-y-1.5 flex-shrink-0">
             <div className="flex items-start justify-between">
               <div>
@@ -2681,7 +2695,9 @@ export default function MapExplorer({
                   <span className="text-gray-500">मुख्य खातेदार:</span>
                   <div className="text-right">
                     <span className="font-bold text-gray-900 block">{activeParcel.ownerName}</span>
-                    <span className="text-[10px] text-gray-500">आत्मज स्व. रामेश्वर यादव (100% एकल स्वामित्व)</span>
+                    <span className="text-[10px] text-gray-500">
+                      {activeParcel.fatherName || activeKhasraHistory?.currentOwner?.fatherName || "पंजीकृत खातेदार"} ({activeParcel.proprietorStatus || "100% एकल स्वामित्व"})
+                    </span>
                   </div>
                 </div>
 
@@ -2769,7 +2785,7 @@ export default function MapExplorer({
 
               {/* Vertical Chronological Ownership Stepper */}
               <div className="relative pl-5 space-y-3 before:absolute before:left-2 before:top-2 before:bottom-2 before:w-0.5 before:bg-gradient-to-b before:from-emerald-500 before:via-blue-400 before:to-gray-300">
-                {/* 1. Present Owner (2018 - Present) */}
+                {/* 1. Present Owner */}
                 <div className="relative">
                   <div className="absolute -left-5 top-1 w-2.5 h-2.5 rounded-full bg-emerald-600 ring-4 ring-emerald-100" />
                   <div className="bg-emerald-50/70 border border-emerald-200 rounded-lg p-2 text-xs">
@@ -2783,78 +2799,42 @@ export default function MapExplorer({
                     </div>
                     <div className="text-[10px] text-gray-600 mt-0.5 space-y-0.5">
                       <p className="text-gray-700">
-                        {activeKhasraHistory?.currentOwner?.fatherName || "आत्मज स्व. रामेश्वर यादव"}
+                        {activeKhasraHistory?.currentOwner?.fatherName || activeParcel.fatherName || "पंजीकृत खातेदार"}
                       </p>
                       <p className="font-mono text-emerald-800">
-                        अवधि: 2018 - वर्तमान (8 वर्ष) • 1431-1436 फसली
+                        अवधि: {activeKhasraHistory?.currentOwner?.tenurePeriod || "2018 - वर्तमान"} • {activeParcel.fasliYear || "1431-1436 फसली"}
                       </p>
                       <p className="text-gray-500">
-                        हस्तांतरण: {activeKhasraHistory?.currentOwner?.transferMode || "बैनामा / रजिस्ट्री विलेख"}
+                        हस्तांतरण: {activeKhasraHistory?.currentOwner?.transferMode || "पंजीकृत भू-अभिलेख"}
                       </p>
                       <p className="text-[9px] text-gray-500 italic truncate">
-                        {activeKhasraHistory?.currentOwner?.mutationOrderNumber || "उप-निबंधक विलेख • दाखिल-खारिज स्वीकृत"}
+                        {activeKhasraHistory?.currentOwner?.mutationOrderNumber || activeParcel.disputeDetail || "सत्यापित डिजिटल दाखिल-खारिज"}
                       </p>
                     </div>
                   </div>
                 </div>
 
-                {/* 2. Past Owner 1 (2008 - 2018) */}
-                <div className="relative">
-                  <div className="absolute -left-5 top-1 w-2.5 h-2.5 rounded-full bg-blue-500 ring-4 ring-blue-100" />
-                  <div className="bg-gray-50 border border-gray-200 rounded-lg p-2 text-xs">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-gray-900">
-                        {activeKhasraHistory?.pastOwners?.[1]?.ownerName || "रामेश्वर बिहारी यादव"}
-                      </span>
-                      <span className="text-[9px] font-semibold bg-gray-200 text-gray-700 px-1.5 py-0.5 rounded">
-                        पूर्व मालिक
-                      </span>
+                {/* Past Owners (strictly rendered from Tier-1 verified history if present) */}
+                {Array.isArray(activeKhasraHistory?.pastOwners) &&
+                  activeKhasraHistory.pastOwners.map((past, pIdx) => (
+                    <div key={`${past.ownerName}-${pIdx}`} className="relative">
+                      <div className={`absolute -left-5 top-1 w-2.5 h-2.5 rounded-full ${pIdx === 0 ? "bg-blue-500 ring-4 ring-blue-100" : "bg-gray-400 ring-4 ring-gray-100"}`} />
+                      <div className="bg-gray-50 border border-gray-200 rounded-lg p-2 text-xs">
+                        <div className="flex items-center justify-between">
+                          <span className="font-bold text-gray-900">{past.ownerName}</span>
+                          <span className="text-[9px] font-semibold bg-gray-200 text-gray-700 px-1.5 py-0.5 rounded">
+                            पूर्व मालिक
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-gray-600 mt-0.5 space-y-0.5">
+                          <p className="text-gray-700">{past.relation}</p>
+                          <p className="font-mono text-gray-700">अवधि: {past.tenurePeriod}</p>
+                          <p className="text-gray-500">हस्तांतरण: {past.transferMode}</p>
+                          <p className="text-[9px] text-gray-500 italic truncate">{past.orderNumber}</p>
+                        </div>
+                      </div>
                     </div>
-                    <div className="text-[10px] text-gray-600 mt-0.5 space-y-0.5">
-                      <p className="text-gray-700">
-                        {activeKhasraHistory?.pastOwners?.[1]?.relation || "आत्मज स्व. बिहारी लाल यादव"}
-                      </p>
-                      <p className="font-mono text-gray-700">
-                        अवधि: {activeKhasraHistory?.pastOwners?.[1]?.tenurePeriod || "2008 - 2018 (10 वर्ष)"}
-                      </p>
-                      <p className="text-gray-500">
-                        हस्तांतरण: {activeKhasraHistory?.pastOwners?.[1]?.transferMode || "वरासत धारा 33"}
-                      </p>
-                      <p className="text-[9px] text-gray-500 italic truncate">
-                        {activeKhasraHistory?.pastOwners?.[1]?.orderNumber || "तहसीलदार वाद आदेश सं. 104/2008"}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                {/* 3. Past Owner 2 / Ancestral Patriarch (1995 - 2008) */}
-                <div className="relative">
-                  <div className="absolute -left-5 top-1 w-2.5 h-2.5 rounded-full bg-gray-400 ring-4 ring-gray-100" />
-                  <div className="bg-gray-50/70 border border-gray-200 rounded-lg p-2 text-xs">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-gray-900">
-                        {activeKhasraHistory?.pastOwners?.[0]?.ownerName || "स्व. बिहारी लाल यादव"}
-                      </span>
-                      <span className="text-[9px] font-semibold bg-gray-200 text-gray-700 px-1.5 py-0.5 rounded">
-                        पुश्तैनी मुखिया
-                      </span>
-                    </div>
-                    <div className="text-[10px] text-gray-600 mt-0.5 space-y-0.5">
-                      <p className="text-gray-700">
-                        {activeKhasraHistory?.pastOwners?.[0]?.relation || "पूर्व पुश्तैनी खातेदार"}
-                      </p>
-                      <p className="font-mono text-gray-700">
-                        अवधि: {activeKhasraHistory?.pastOwners?.[0]?.tenurePeriod || "1995 - 2008 (13 वर्ष)"}
-                      </p>
-                      <p className="text-gray-500">
-                        हस्तांतरण: {activeKhasraHistory?.pastOwners?.[0]?.transferMode || "वरासत / पैतृक अधिकार"}
-                      </p>
-                      <p className="text-[9px] text-gray-500 italic truncate">
-                        {activeKhasraHistory?.pastOwners?.[0]?.orderNumber || "तहसील प.क. 11 आदेश सं. 104/1995"}
-                      </p>
-                    </div>
-                  </div>
-                </div>
+                  ))}
               </div>
             </div>
 

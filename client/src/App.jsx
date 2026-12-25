@@ -60,6 +60,7 @@ export default function App() {
 
   const [externalInspectParcel, setExternalInspectParcel] = useState(null);
   const [khatauniParcel, setKhatauniParcel] = useState(null);
+  const [registerPrefill, setRegisterPrefill] = useState(null);
 
   const handleScanGPSClick = () => {
     setActiveTab("map");
@@ -104,6 +105,10 @@ export default function App() {
             externalInspectParcel={externalInspectParcel}
             currentDistrict={currentDistrict}
             onDistrictChange={(d) => setCurrentDistrict(d)}
+            onOpenRegister={(prefillData) => {
+              setRegisterPrefill(prefillData ? { ...prefillData, _ts: Date.now() } : null);
+              setActiveTab("register");
+            }}
           />
         )}
 
@@ -119,8 +124,14 @@ export default function App() {
         {activeTab === "register" && (
           <div className="flex-1 overflow-y-auto">
             <RegisterLand
-              onRegistrationSuccess={() => {
-                setActiveTab("map");
+              prefillData={registerPrefill}
+              onRegistrationSuccess={(registeredProp) => {
+                setRegisterPrefill(null);
+                if (registeredProp) {
+                  handleInspectOnMap(registeredProp);
+                } else {
+                  setActiveTab("map");
+                }
               }}
             />
           </div>

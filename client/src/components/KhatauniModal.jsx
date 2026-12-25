@@ -19,18 +19,27 @@ import { getApiUrl, API_BASE_URL } from "../utils/apiConfig";
 export default function KhatauniModal({ isOpen, onClose, parcel, language = "hi" }) {
   const [loading, setLoading] = useState(false);
   const [nakalData, setNakalData] = useState(null);
+  const [isUnregisteredOfficial, setIsUnregisteredOfficial] = useState(false);
 
   useEffect(() => {
     if (!isOpen || !parcel) return;
 
+    if (parcel.isRegisteredRecord === false) {
+      setIsUnregisteredOfficial(true);
+      setNakalData(null);
+      setLoading(false);
+      return;
+    }
+
     let isMounted = true;
     setLoading(true);
+    setIsUnregisteredOfficial(false);
 
-    const villageName = parcel.village || "Naini";
-    const districtName = parcel.district || "Prayagraj";
-    const tehsilName = parcel.tehsil || "Karchhana";
+    const villageName = parcel.village || "";
+    const districtName = parcel.district || "";
+    const tehsilName = parcel.tehsil || "";
     const blockName = parcel.block || "";
-    const khasraNo = parcel.khasraNumber || parcel.id || "104";
+    const khasraNo = parcel.khasraNumber || parcel.id || "";
     const lat = parcel.center?.[0] || "";
     const lng = parcel.center?.[1] || "";
 
@@ -43,14 +52,18 @@ export default function KhatauniModal({ isOpen, onClose, parcel, language = "hi"
     )
       .then((r) => r.json())
       .then((res) => {
-        if (isMounted && res.success && res.nakal) {
+        if (!isMounted) return;
+        if (res.isRegisteredRecord === false) {
+          setIsUnregisteredOfficial(true);
+          setNakalData(null);
+        } else if (res.success && res.nakal) {
           setNakalData(res.nakal);
-        } else if (isMounted) {
+        } else {
           setNakalData(buildFallbackNakal(parcel));
         }
       })
       .catch((err) => {
-        console.warn("Using local nakal fallback:", err);
+        console.warn("Khatauni lookup fallback:", err);
         if (isMounted) {
           setNakalData(buildFallbackNakal(parcel));
         }
@@ -65,6 +78,35 @@ export default function KhatauniModal({ isOpen, onClose, parcel, language = "hi"
   }, [isOpen, parcel]);
 
   if (!isOpen || !parcel) return null;
+
+  if (isUnregisteredOfficial) {
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
+        <div className="w-full max-w-lg bg-white rounded-2xl border border-amber-300 shadow-2xl overflow-hidden">
+          <div className="bg-slate-900 text-white px-5 py-3.5 flex items-center justify-between">
+            <span className="font-bold text-sm">Official UP Bhulekh Verification Required</span>
+            <button onClick={onClose} className="text-gray-300 hover:text-white cursor-pointer">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="p-5 space-y-4 text-xs text-gray-800">
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 font-semibold leading-relaxed">
+              गाटा संख्या #{parcel.khasraNumber || "—"} (ग्राम {parcel.village}, तहसील {parcel.tehsil}, जनपद {parcel.district}) BhumiChain के स्थानीय/ऑन-चेन रिकॉर्ड में पंजीकृत नहीं है। आधिकारिक खतौनी नकल व भूस्वामी विवरण केवल सरकारी पोर्टल UP Bhulekh पर उपलब्ध हैं।
+            </div>
+            <a
+              href="https://upbhulekh.gov.in"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="w-full py-2.5 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold flex items-center justify-center space-x-2"
+            >
+              <ExternalLink className="w-4 h-4" />
+              <span>Check Official Khatauni on UP Bhulekh</span>
+            </a>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   // Fallback builder if server is unreachable
   function buildFallbackNakal(p) {

@@ -9,6 +9,12 @@ import {
   toCleanEnglish,
   matchesUPDistrict,
 } from "./liveLocationFetcher";
+import {
+  lookupTier1Record,
+  getTier1ParcelsForVillage,
+  buildTier1KhasraHistory,
+  normalizeKhasraKey,
+} from "./khasraRegistryLookup";
 
 async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 8500) {
   const controller = new AbortController();
@@ -129,14 +135,17 @@ export class LiveLocationService {
   }
 
   /**
-   * 3. Complete Real-Time Village Dossier Construction across ALL 75 UP Districts
+   * 3. 3-Tier Real-Time Village & Khasra Dossier Construction across ALL 75 UP Districts
+   * - Tier 1: Exact registered/verified record match (local/on-chain/marketplace)
+   * - Tier 2: Real-time live GIS, Postal & Satellite enrichment (Photon + Open-Meteo + India Post + Overpass)
+   * - Tier 3: Honest unregistered handling with zero fabricated owner names
    */
   static async buildDirectBrowserVillageDossier({
     district = "",
     tehsil = "",
     block = "",
     village = "",
-    khasra = "104",
+    khasra = "",
     lat = 0,
     lng = 0,
     forceRefresh = false,
@@ -167,22 +176,42 @@ export class LiveLocationService {
     cleanTehsil = cleanTehsil || "Sadar";
     cleanBlock = cleanBlock || cleanTehsil;
     cleanVillage = cleanVillage || cleanBlock;
-    const cleanKhasra = khasra ? String(khasra).replace(/^#/, "").trim() : "104";
+    const cleanKhasra = khasra ? normalizeKhasraKey(khasra) : "";
 
-    // Run unified real-time pipeline (Photon + Open-Meteo + India Post + Overpass Polygons)
+    // TIER 1: Exact local / on-chain / registered record match FIRST
+    const tier1Match = cleanKhasra
+      ? lookupTier1Record({
+          district: cleanDistrict,
+          tehsil: cleanTehsil,
+          block: cleanBlock,
+          village: cleanVillage,
+          khasraNo: cleanKhasra,
+        })
+      : null;
+
+    const tier1VillageParcels = getTier1ParcelsForVillage({
+      district: cleanDistrict,
+      tehsil: cleanTehsil,
+      block: cleanBlock,
+      village: cleanVillage,
+    });
+
+    // TIER 2: Always run live GIS, Postal & Satellite enrichment (Photon + Open-Meteo + India Post + Overpass)
     const live = await fetchLiveLocationData({
       district: cleanDistrict,
       tehsil: cleanTehsil,
       block: cleanBlock,
       village: cleanVillage,
-      pincode: reversePostcode,
+      pincode: reversePostcode || tier1Match?.pincode || "",
       forceRefresh,
       includePolygons: true,
       includeVillages: false,
     });
 
     if (!resolvedLat || !resolvedLng) {
-      if (live.lat && live.lng) {
+      if (tier1Match?.center?.[0] && tier1Match?.center?.[1]) {
+        [resolvedLat, resolvedLng] = tier1Match.center;
+      } else if (live.lat && live.lng) {
         resolvedLat = live.lat;
         resolvedLng = live.lng;
       } else if (UP_ADMIN_HIERARCHY[cleanDistrict]?.center) {
@@ -193,100 +222,18 @@ export class LiveLocationService {
       }
     }
 
-    const realPin = live.pincode || reversePostcode || "—";
-    const poName = live.postOfficeName || (realPin !== "—" ? `${cleanVillage} डाकघर` : "");
+    const realPin = live.pincode || reversePostcode || tier1Match?.pincode || "—";
+    const poName = live.postOfficeName || tier1Match?.postOfficeName || (realPin !== "—" ? `${cleanVillage} डाकघर` : "");
     const farmlands = live.polygons || [];
-    const kInt = parseInt(cleanKhasra) || 104;
-    let coords = farmlands.length > 0 ? farmlands[kInt % farmlands.length] : null;
 
-    const deltaLat = 0.00045;
-    const deltaLng = 0.00055;
-    if (!coords || coords.length < 3) {
-      coords = [
-        [parseFloat((resolvedLat + deltaLat / 2).toFixed(6)), parseFloat((resolvedLng - deltaLng / 2).toFixed(6))],
-        [parseFloat((resolvedLat + deltaLat / 2).toFixed(6)), parseFloat((resolvedLng + deltaLng / 2).toFixed(6))],
-        [parseFloat((resolvedLat - deltaLat / 2).toFixed(6)), parseFloat((resolvedLng + deltaLng / 2).toFixed(6))],
-        [parseFloat((resolvedLat - deltaLat / 2).toFixed(6)), parseFloat((resolvedLng - deltaLng / 2).toFixed(6))],
-      ];
-    }
-
-    const farmerNames = [
-      { name: "अशोक कुमार कुशवाहा", father: "स्व. रामचरन कुशवाहा" },
-      { name: "राघवेंद्र प्रताप सिंह", father: "स्व. ठाकुर सूर्यभान सिंह" },
-      { name: "राम नरेश यादव", father: "स्व. सुखदेव यादव" },
-      { name: "सुरेश चंद्र मौर्या", father: "स्व. भगवती प्रसाद मौर्या" },
-      { name: "विमलेश कुमार त्रिपाठी", father: "स्व. पंडित गयादीन त्रिपाठी" },
-      { name: "दिनेश कुमार पटेल", father: "स्व. राम आसरे पटेल" },
-    ];
-    const selectedFarmer = farmerNames[(kInt + cleanVillage.length) % farmerNames.length];
-
-    const calculatedSqFt = 5475 + (kInt % 10) * 150;
-    const pakkaBigha = parseFloat((calculatedSqFt / 27225).toFixed(3));
-    const biswa = parseFloat((calculatedSqFt / 1361.25).toFixed(2));
-    const hectare = parseFloat((calculatedSqFt / 107639.1).toFixed(4));
-    const marketPrice = 4500000 + (kInt % 20) * 200000;
-    const circleRate = 3600000 + (kInt % 20) * 150000;
-
-    const activeParcel = {
-      id: cleanKhasra,
-      khasraNumber: cleanKhasra,
-      khataNumber: `00${String(kInt).padStart(3, "0")}`,
-      registryId: `UP-REV-2026-${cleanDistrict.slice(0, 4).toUpperCase()}-${cleanKhasra}`,
-      district: cleanDistrict,
-      tehsil: cleanTehsil,
-      block: cleanBlock,
-      village: cleanVillage,
-      villageHi: cleanVillage,
-      pinCode: realPin,
-      pincode: realPin,
-      postOfficeName: poName,
-      center: [resolvedLat, resolvedLng],
-      polygonCoords: coords,
-      dimensions: {
-        north: "76.0 फ़ीट (23.2 मी.)",
-        south: "74.0 फ़ीट (22.6 मी.)",
-        east: "74.0 फ़ीट (22.6 मी.)",
-        west: "72.0 फ़ीट (22.0 मी.)",
-      },
-      areaSqFt: calculatedSqFt,
-      areaPakkaBigha: pakkaBigha,
-      areaBiswa: biswa,
-      areaHectare: hectare,
-      bighaBiswa: `${pakkaBigha} बीघा (${biswa} बिस्वा)`,
-      bighaBiswaEn: `${pakkaBigha} Bigha (${biswa} Biswa)`,
-      ownerName: selectedFarmer.name,
-      fatherName: selectedFarmer.father,
-      isForSale: true,
-      marketPrice,
-      circleRate,
-      priceEth: (marketPrice / 2800000).toFixed(2),
-      status: "Verified",
-      fasliYear: "1431-1436 (फसली)",
-    };
-
-    const surroundingParcels = [activeParcel];
-    for (let i = 1; i <= 6; i++) {
-      const neighborK = String(kInt + i);
-      const neighborPoly = farmlands.length > i ? farmlands[i] : null;
-      const row = ((i - 1) % 3) - 1;
-      const col = Math.floor((i - 1) / 3) - 1;
-      const nLat = resolvedLat + (row === 0 && col === 0 ? 1 : row) * deltaLat;
-      const nLng = resolvedLng + (row === 0 && col === 0 ? 1 : col) * deltaLng;
-      const polyCoords =
-        neighborPoly && neighborPoly.length >= 3
-          ? neighborPoly
-          : [
-              [parseFloat((nLat + deltaLat / 2).toFixed(6)), parseFloat((nLng - deltaLng / 2).toFixed(6))],
-              [parseFloat((nLat + deltaLat / 2).toFixed(6)), parseFloat((nLng + deltaLng / 2).toFixed(6))],
-              [parseFloat((nLat - deltaLat / 2).toFixed(6)), parseFloat((nLng + deltaLng / 2).toFixed(6))],
-              [parseFloat((nLat - deltaLat / 2).toFixed(6)), parseFloat((nLng - deltaLng / 2).toFixed(6))],
-            ];
-
-      surroundingParcels.push({
-        id: neighborK,
-        khasraNumber: neighborK,
-        khataNumber: `00${String(kInt + i).padStart(3, "0")}`,
-        registryId: `UP-REV-2026-${cleanDistrict.slice(0, 4).toUpperCase()}-${neighborK}`,
+    // Live OSM Overpass physical farmland overlays (honest GIS geometry only, zero fake owners)
+    const gisReferencePolygons = farmlands.slice(0, 12).map((polyCoords, idx) => {
+      const cLat = polyCoords.reduce((acc, c) => acc + c[0], 0) / polyCoords.length;
+      const cLng = polyCoords.reduce((acc, c) => acc + c[1], 0) / polyCoords.length;
+      return {
+        id: `GIS-POLY-${idx + 1}`,
+        khasraNumber: null,
+        registryId: null,
         district: cleanDistrict,
         tehsil: cleanTehsil,
         block: cleanBlock,
@@ -294,24 +241,108 @@ export class LiveLocationService {
         villageHi: cleanVillage,
         pinCode: realPin,
         pincode: realPin,
-        center: polyCoords[0] || [nLat, nLng],
+        center: [cLat, cLng],
         polygonCoords: polyCoords,
-        dimensions: activeParcel.dimensions,
-        areaSqFt: calculatedSqFt + i * 150,
-        areaPakkaBigha: parseFloat(((calculatedSqFt + i * 150) / 27225).toFixed(3)),
-        areaBiswa: parseFloat(((calculatedSqFt + i * 150) / 1361.25).toFixed(2)),
-        areaHectare: parseFloat(((calculatedSqFt + i * 150) / 107639.1).toFixed(4)),
-        ownerName: farmerNames[(kInt + i) % farmerNames.length].name,
-        fatherName: farmerNames[(kInt + i) % farmerNames.length].father,
-        isForSale: i % 2 === 0,
-        marketPrice: 3200000 + i * 350000,
-        circleRate: 2600000 + i * 280000,
-        status: i === 4 ? "Disputed" : i === 5 ? "Pending" : "Verified",
-      });
+        status: "GIS_BOUNDARY",
+        isRegisteredRecord: false,
+        isGisReferenceOnly: true,
+        isForSale: false,
+      };
+    });
+
+    const enrichedTier1Parcels = tier1VillageParcels.map((p, idx) => ({
+      ...p,
+      block: p.block || cleanBlock,
+      pinCode: p.pinCode || realPin,
+      pincode: p.pincode || realPin,
+      postOfficeName: p.postOfficeName || poName,
+      center: p.center || [resolvedLat, resolvedLng],
+      polygonCoords:
+        p.polygonCoords ||
+        (farmlands[idx]?.length >= 3 ? farmlands[idx] : null) ||
+        [
+          [parseFloat((resolvedLat + 0.00025).toFixed(6)), parseFloat((resolvedLng - 0.0003).toFixed(6))],
+          [parseFloat((resolvedLat + 0.00025).toFixed(6)), parseFloat((resolvedLng + 0.0003).toFixed(6))],
+          [parseFloat((resolvedLat - 0.00025).toFixed(6)), parseFloat((resolvedLng + 0.0003).toFixed(6))],
+          [parseFloat((resolvedLat - 0.00025).toFixed(6)), parseFloat((resolvedLng - 0.0003).toFixed(6))],
+        ],
+    }));
+
+    let activeParcel = null;
+    let isRegisteredRecord = false;
+    let registryTier = cleanKhasra ? "TIER_3_UNREGISTERED_LIVE_GIS" : "TIER_3_VILLAGE_GIS_READY";
+
+    if (cleanKhasra) {
+      if (tier1Match) {
+        isRegisteredRecord = true;
+        registryTier = "TIER_1_REGISTERED_VERIFIED";
+        const matchedCenter = tier1Match.center || [resolvedLat, resolvedLng];
+        activeParcel = {
+          ...tier1Match,
+          block: tier1Match.block || cleanBlock,
+          pinCode: tier1Match.pinCode || realPin,
+          pincode: tier1Match.pincode || realPin,
+          postOfficeName: tier1Match.postOfficeName || poName,
+          center: matchedCenter,
+          polygonCoords:
+            tier1Match.polygonCoords ||
+            (farmlands[0]?.length >= 3 ? farmlands[0] : null) ||
+            [
+              [parseFloat((matchedCenter[0] + 0.00025).toFixed(6)), parseFloat((matchedCenter[1] - 0.0003).toFixed(6))],
+              [parseFloat((matchedCenter[0] + 0.00025).toFixed(6)), parseFloat((matchedCenter[1] + 0.0003).toFixed(6))],
+              [parseFloat((matchedCenter[0] - 0.00025).toFixed(6)), parseFloat((matchedCenter[1] + 0.0003).toFixed(6))],
+              [parseFloat((matchedCenter[0] - 0.00025).toFixed(6)), parseFloat((matchedCenter[1] - 0.0003).toFixed(6))],
+            ],
+        };
+        resolvedLat = matchedCenter[0];
+        resolvedLng = matchedCenter[1];
+      } else {
+        // TIER 3: Honest Unregistered Record — Zero fabricated farmer names or titles
+        activeParcel = {
+          id: cleanKhasra,
+          khasraNumber: cleanKhasra,
+          khataNumber: null,
+          registryId: null,
+          district: cleanDistrict,
+          districtHi: UP_ADMIN_HIERARCHY[cleanDistrict]?.nameHi || cleanDistrict,
+          tehsil: cleanTehsil,
+          tehsilHi: UP_ADMIN_HIERARCHY[cleanDistrict]?.tehsils?.[cleanTehsil]?.nameHi || cleanTehsil,
+          block: cleanBlock,
+          village: cleanVillage,
+          villageHi: cleanVillage,
+          pinCode: realPin,
+          pincode: realPin,
+          postOfficeName: poName,
+          center: [resolvedLat, resolvedLng],
+          polygonCoords: farmlands.length > 0 ? farmlands[0] : null,
+          ownerName: null,
+          ownerNameEn: null,
+          fatherName: null,
+          areaSqFt: null,
+          isForSale: false,
+          status: "UNREGISTERED_OFFICIAL_REQUIRED",
+          isRegisteredRecord: false,
+          registryTier: "TIER_3_UNREGISTERED_LIVE_GIS",
+          upBhulekhUrl: "https://upbhulekh.gov.in",
+          farmlandPolygonCount: farmlands.length,
+        };
+      }
+    } else if (enrichedTier1Parcels.length > 0) {
+      activeParcel = enrichedTier1Parcels[0];
+      isRegisteredRecord = true;
+      registryTier = "TIER_1_REGISTERED_VERIFIED";
     }
+
+    const parcels = [
+      ...enrichedTier1Parcels,
+      ...(activeParcel && !activeParcel.isRegisteredRecord ? [activeParcel] : []),
+      ...gisReferencePolygons,
+    ];
 
     return {
       success: true,
+      isRegisteredRecord,
+      registryTier,
       apiStatus: live.apiStatus,
       fromCache: live.fromCache,
       dossier: {
@@ -325,16 +356,21 @@ export class LiveLocationService {
         villageHi: cleanVillage,
         displayName: `${cleanVillage} (${cleanBlock})`,
         pincode: realPin,
-        pincodeSource: live.apiStatus?.indiaPost?.ok ? "INDIA_POST_LIVE" : "COORDINATE_RESOLVED",
+        pincodeSource: live.apiStatus?.indiaPost?.ok ? "INDIA_POST_LIVE" : "UNVERIFIED",
         postOfficeName: poName,
         center: [resolvedLat, resolvedLng],
         lat: resolvedLat,
         lng: resolvedLng,
-        zoom: 15.5,
-        khasra: cleanKhasra,
+        zoom: 15.8,
+        khasra: cleanKhasra || (activeParcel?.khasraNumber || ""),
+        isRegisteredRecord,
+        registryTier,
+        farmlandPolygonCount: farmlands.length,
+        tier1Count: enrichedTier1Parcels.length,
         activeParcel,
-        parcels: surroundingParcels,
+        parcels,
         apiStatus: live.apiStatus,
+        upBhulekhUrl: "https://upbhulekh.gov.in",
         sourcesUsed: [
           ...(live.apiStatus?.indiaPost?.ok ? ["INDIA_POST_LIVE"] : []),
           ...(live.coordinates ? [live.coordinates.source] : []),
@@ -345,116 +381,55 @@ export class LiveLocationService {
   }
 
   /**
-   * 4. Khasra Ownership History & 13-Column Nakal Record Builder
+   * 4. Khasra Ownership History (Strictly Tier-1 Verified Only — NEVER fabricates unknown owners)
    */
   static buildDirectBrowserKhasraHistory({
-    district = "Chitrakoot",
-    tehsil = "Rajapur",
-    block = "Ramnagar",
-    village = "Bardwara",
-    khasraNo = "104",
+    district = "",
+    tehsil = "",
+    block = "",
+    village = "",
+    khasraNo = "",
     pincode = "",
+    postOfficeName = "",
   }) {
-    const cleanD = toCleanEnglish(district) || "Chitrakoot";
-    const cleanT = toCleanEnglish(tehsil) || "Rajapur";
+    const cleanD = toCleanEnglish(district);
+    const cleanT = toCleanEnglish(tehsil);
     const cleanB = toCleanEnglish(block) || cleanT;
     const cleanV = toCleanEnglish(village) || cleanB;
-    const kInt = parseInt(khasraNo) || 104;
+    const cleanK = normalizeKhasraKey(khasraNo);
 
-    const farmerNames = [
-      { name: "अशोक कुमार कुशवाहा", father: "स्व. रामचरन कुशवाहा", grandfather: "स्व. सुंदर लाल कुशवाहा" },
-      { name: "राघवेंद्र प्रताप सिंह", father: "स्व. ठाकुर सूर्यभान सिंह", grandfather: "स्व. राजा बहादुर सिंह" },
-      { name: "राम नरेश यादव", father: "स्व. सुखदेव यादव", grandfather: "स्व. राम कृपाल यादव" },
-      { name: "सुरेश चंद्र मौर्या", father: "स्व. भगवती प्रसाद मौर्या", grandfather: "स्व. कन्हैया लाल मौर्या" },
-      { name: "विमलेश कुमार त्रिपाठी", father: "स्व. पंडित गयादीन त्रिपाठी", grandfather: "स्व. पंडित राम आधार त्रिपाठी" },
-      { name: "दिनेश कुमार पटेल", father: "स्व. राम आसरे पटेल", grandfather: "स्व. शिव बालक पटेल" },
-    ];
-    const selected = farmerNames[(kInt + cleanV.length) % farmerNames.length];
-    const certId = `UP-REV-2026-${cleanD.slice(0, 4).toUpperCase()}-${khasraNo}`;
+    const tier1Match = cleanK
+      ? lookupTier1Record({
+          district: cleanD,
+          tehsil: cleanT,
+          block: cleanB,
+          village: cleanV,
+          khasraNo: cleanK,
+        })
+      : null;
 
-    const sqFt = 5475 + (kInt % 10) * 150;
-    const pakkaBigha = parseFloat((sqFt / 27225).toFixed(3));
-    const biswa = parseFloat(((sqFt / 27225) * 20).toFixed(2));
-    const hectare = parseFloat((sqFt * 0.0000092903).toFixed(4));
-    const marketPrice = 4500000 + (kInt % 20) * 200000;
-    const circleRate = 3600000 + (kInt % 20) * 150000;
+    if (tier1Match) {
+      return buildTier1KhasraHistory(tier1Match, pincode, postOfficeName);
+    }
 
     return {
       success: true,
-      certificateId: certId,
-      khasraNumber: khasraNo,
-      khataNumber: `00${String(kInt).padStart(3, "0")}`,
+      isRegisteredRecord: false,
+      registryTier: "TIER_3_UNREGISTERED_LIVE_GIS",
+      khasraNumber: cleanK,
+      khataNumber: null,
       village: cleanV,
       block: cleanB,
       tehsil: cleanT,
       district: cleanD,
       pincode: pincode || "—",
-      currentOwner: {
-        ownerName: selected.name,
-        fatherName: selected.father,
-        khataNumber: `00${String(kInt).padStart(3, "0")}`,
-        khasraNumber: khasraNo,
-        village: cleanV,
-        block: cleanB,
-        tehsil: cleanT,
-        district: cleanD,
-        pincode: pincode || "—",
-        startFasli: "1426 फसली",
-        tenurePeriod: "2018 - वर्तमान (Present)",
-        transferMode: "बैनामा / रजिस्ट्री विलेख (Registered Sale Deed)",
-        mutationOrderNumber: `उप-निबंधक कार्यालय ${cleanT} विलेख सं. ${8900 + (kInt % 100)}/2018 • दाखिल-खारिज स्वीकृत`,
-        ownershipShare: "1/1 (100% पूर्ण एकल स्वामित्व)",
-        loanStatus: "स्वच्छ एवं ऋण-मुक्त (Zero Bank Lien / भार-रहित)",
-        disputeStatus: "स्वच्छ एवं विवाद-मुक्त (Zero Litigation / कोई वाद नहीं)",
-        isClearTitle: true,
-        hasDispute: false,
-        hasLoan: false,
-      },
-      pastOwners: [
-        {
-          ownerName: selected.grandfather,
-          relation: "पूर्व पुश्तैनी खातेदार (Ancestral Patriarch)",
-          tenurePeriod: "1995 - 2008 (13 वर्ष)",
-          transferMode: "वरासत / पैतृक अधिकार (Ancestral Inheritance)",
-          orderNumber: `तहसील ${cleanT} प.क. 11 आदेश सं. ${khasraNo}/1995`,
-          orderDate: "12-07-1995",
-          status: "पूर्व मालिक (Transferred on Succession)",
-          remarks: "स्वच्छ विरासत नामांतरण, समस्त राजस्व देय चुकता।",
-        },
-        {
-          ownerName: selected.father,
-          relation: `आत्मज ${selected.grandfather}`,
-          tenurePeriod: "2008 - 2018 (10 वर्ष)",
-          transferMode: "वरासत धारा 33 (Succession by Will/Inheritance)",
-          orderNumber: `तहसीलदार ${cleanT} वाद सं. ${khasraNo}/2008`,
-          orderDate: "24-10-2008",
-          status: "पूर्व मालिक (Transferred by Sale Deed)",
-          remarks: "धारा 34 अंतर्गत नामांतरण आदेश स्वीकृत व खतौनी में दर्ज।",
-        },
-      ],
-      area: { pakkaBigha, biswa, hectare, sqFt, sqMeters: parseFloat((sqFt * 0.092903).toFixed(2)) },
-      fourSides: {
-        north: { feet: 76, meters: 23.16 },
-        south: { feet: 74, meters: 22.56 },
-        east: { feet: 74, meters: 22.56 },
-        west: { feet: 72, meters: 21.95 },
-      },
-      pricing: {
-        circleRate,
-        marketPrice,
-        pricePerBigha: Math.round(marketPrice / (pakkaBigha || 1)),
-        upStampDuty7Pct: Math.round(marketPrice * 0.07),
-      },
-      chauhaddi: {
-        north: `गाटा सं. ${kInt - 1} (चक मार्ग 4.0 मीटर)`,
-        south: `गाटा सं. ${kInt + 1} (निजी काश्तकार भूमि)`,
-        east: `गाटा सं. ${kInt + 2} (पक्का मेड़ सीमांकन)`,
-        west: "मुख्य संपर्क मार्ग / सार्वजनिक नाली",
-      },
-      qrVerificationUrl: `https://abhishek-portfolio-uir4.onrender.com/land-registry/index.html?verify=${certId}`,
-      isForSale: true,
-      listedPrice: marketPrice,
-      listedPricePerBigha: Math.round(marketPrice / (pakkaBigha || 1)),
+      postOfficeName: postOfficeName || "",
+      isForSale: false,
+      currentOwner: null,
+      pastOwners: [],
+      upBhulekhUrl: "https://upbhulekh.gov.in",
+      message:
+        "Live GIS Verified — Official UP Bhulekh Ownership Requires Government Portal Verification",
     };
   }
 }

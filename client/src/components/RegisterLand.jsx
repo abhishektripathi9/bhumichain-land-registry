@@ -16,7 +16,7 @@ import {
   ArrowRight,
 } from "lucide-react";
 
-export default function RegisterLand({ onRegistrationSuccess }) {
+export default function RegisterLand({ onRegistrationSuccess, prefillData = null }) {
   const { account, contract, signer, connectWallet } = useWeb3();
 
   const mapContainerRef = useRef(null);
@@ -24,11 +24,13 @@ export default function RegisterLand({ onRegistrationSuccess }) {
   const drawnItemsRef = useRef(null);
 
   // Form State
-  const [khasraNumber, setKhasraNumber] = useState("");
+  const [khasraNumber, setKhasraNumber] = useState(prefillData?.khasraNumber || "");
   const [khataNumber, setKhataNumber] = useState("");
-  const [village, setVillage] = useState("Naini");
-  const [tehsil, setTehsil] = useState("Karchhana");
-  const [district, setDistrict] = useState("Prayagraj");
+  const [village, setVillage] = useState(prefillData?.village || "Naini");
+  const [block, setBlock] = useState(prefillData?.block || "Chaka");
+  const [tehsil, setTehsil] = useState(prefillData?.tehsil || "Karchhana");
+  const [district, setDistrict] = useState(prefillData?.district || "Prayagraj");
+  const [pincode, setPincode] = useState(prefillData?.pincode || "");
   const [area, setArea] = useState(2400);
   const [price, setPrice] = useState("1.50");
   const [marketPrice, setMarketPrice] = useState(4500000);
@@ -127,11 +129,29 @@ export default function RegisterLand({ onRegistrationSuccess }) {
 
     mapInstanceRef.current = map;
 
+    if (prefillData?.lat && prefillData?.lng) {
+      map.flyTo([Number(prefillData.lat), Number(prefillData.lng)], 16.5, { duration: 1.2 });
+    }
+
     return () => {
       map.remove();
       mapInstanceRef.current = null;
     };
   }, []);
+
+  // Sync prefill values when navigated from MapExplorer Tier-3 unregistered plot prompt
+  useEffect(() => {
+    if (!prefillData) return;
+    if (prefillData.khasraNumber !== undefined) setKhasraNumber(String(prefillData.khasraNumber));
+    if (prefillData.village) setVillage(prefillData.village);
+    if (prefillData.block) setBlock(prefillData.block);
+    if (prefillData.tehsil) setTehsil(prefillData.tehsil);
+    if (prefillData.district) setDistrict(prefillData.district);
+    if (prefillData.pincode) setPincode(prefillData.pincode);
+    if (mapInstanceRef.current && prefillData.lat && prefillData.lng) {
+      mapInstanceRef.current.flyTo([Number(prefillData.lat), Number(prefillData.lng)], 16.5, { duration: 1.2 });
+    }
+  }, [prefillData]);
 
   // Quick preset polygon loader
   const handleLoadPresetBoundary = () => {
@@ -276,8 +296,10 @@ export default function RegisterLand({ onRegistrationSuccess }) {
         khasraNumber,
         khataNumber,
         village,
+        block: block || tehsil,
         tehsil,
         district,
+        pincode,
         ownerName,
         ownerWallet: account,
         area: Math.round(area / 10.764) || 223,
@@ -414,7 +436,7 @@ export default function RegisterLand({ onRegistrationSuccess }) {
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
               <div>
                 <label className="block text-[11px] font-bold text-gray-700 mb-1">
                   Mauza / Village
@@ -423,6 +445,18 @@ export default function RegisterLand({ onRegistrationSuccess }) {
                   type="text"
                   value={village}
                   onChange={(e) => setVillage(e.target.value)}
+                  className="w-full bg-gray-50/50 border border-gray-300 rounded-xl px-3 py-2 text-xs text-gray-900 focus:outline-none focus:border-emerald-600 font-medium"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-gray-700 mb-1">
+                  Development Block
+                </label>
+                <input
+                  type="text"
+                  value={block}
+                  onChange={(e) => setBlock(e.target.value)}
                   className="w-full bg-gray-50/50 border border-gray-300 rounded-xl px-3 py-2 text-xs text-gray-900 focus:outline-none focus:border-emerald-600 font-medium"
                 />
               </div>
@@ -448,6 +482,19 @@ export default function RegisterLand({ onRegistrationSuccess }) {
                   value={district}
                   onChange={(e) => setDistrict(e.target.value)}
                   className="w-full bg-gray-50/50 border border-gray-300 rounded-xl px-3 py-2 text-xs text-gray-900 focus:outline-none focus:border-emerald-600 font-medium"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-gray-700 mb-1">
+                  PIN Code (India Post)
+                </label>
+                <input
+                  type="text"
+                  value={pincode}
+                  onChange={(e) => setPincode(e.target.value)}
+                  placeholder="e.g. 210001"
+                  className="w-full bg-gray-50/50 border border-gray-300 rounded-xl px-3 py-2 text-xs text-gray-900 focus:outline-none focus:border-emerald-600 font-mono font-medium"
                 />
               </div>
             </div>
