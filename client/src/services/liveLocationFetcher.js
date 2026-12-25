@@ -26,7 +26,9 @@ export const OVERPASS_HEADERS = {
 // Complete UP District Alias Map (all official renames, postal legacy names, & common spellings across all 75 districts)
 export const UP_DISTRICT_ALIASES = {
   prayagraj: ["prayagraj", "allahabad"],
+  allahabad: ["allahabad", "prayagraj"],
   ayodhya: ["ayodhya", "faizabad"],
+  faizabad: ["faizabad", "ayodhya"],
   varanasi: ["varanasi", "benares", "banaras", "kashi"],
   "sant ravidas nagar": ["bhadohi", "sant ravidas nagar", "sant ravidas nagar (bhadohi)"],
   bhadohi: ["bhadohi", "sant ravidas nagar", "gyanpur"],
@@ -35,16 +37,19 @@ export const UP_DISTRICT_ALIASES = {
   hapur: ["hapur", "ghaziabad", "panchsheel nagar"],
   sambhal: ["sambhal", "moradabad", "bheem nagar", "bhim nagar"],
   kasganj: ["kasganj", "etah", "kanshiram nagar", "kanshi ram nagar"],
+  "kanshiram nagar": ["kanshiram nagar", "kanshi ram nagar", "kasganj", "etah"],
   "kanpur nagar": ["kanpur nagar", "kanpur"],
   "kanpur dehat": ["kanpur dehat", "ramabai nagar", "akbarpur"],
   "ambedkar nagar": ["ambedkar nagar", "akbarpur", "faizabad"],
   "gautam buddha nagar": ["gautam buddha nagar", "gautam budh nagar", "noida", "greater noida", "dadri"],
+  noida: ["noida", "gautam buddha nagar", "gautam budh nagar", "greater noida"],
   "sant kabir nagar": ["sant kabir nagar", "sant kabeer nagar", "basti", "khalilabad"],
   kushinagar: ["kushinagar", "kushi nagar", "padrauna", "deoria"],
   maharajganj: ["maharajganj", "mahrajganj"],
   siddharthnagar: ["siddharthnagar", "siddharth nagar", "naugarh"],
   shravasti: ["shravasti", "shrawasti", "bhinga"],
   "lakhimpur kheri": ["lakhimpur kheri", "kheri", "lakhimpur"],
+  kheri: ["kheri", "lakhimpur kheri", "lakhimpur"],
   lakhimpur: ["lakhimpur", "kheri", "lakhimpur kheri"],
   barabanki: ["barabanki", "bara banki"],
   hathras: ["hathras", "mahamaya nagar", "maha maya nagar"],
@@ -67,29 +72,33 @@ export const UP_DISTRICT_ALIASES = {
  * Strictly sanitize input to clean English ASCII characters for external API queries:
  * Removes Hindi Devanagari script, parenthetical annotations, and extra whitespace.
  */
-export function toCleanEnglish(raw = "") {
+export function cleanQueryText(raw = "") {
   if (!raw || typeof raw !== "string") return "";
   // Fold Latin diacritics (e.g. "Bānda" -> "Banda", "Barābanki" -> "Barabanki") before ASCII stripping
   const normalized = raw.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-  const primary = normalized
+  const outsideParens = normalized
     .replace(/\([^)]*\)/g, " ")
     .replace(/[\u0900-\u097F]+/g, " ")
     .replace(/^(Mauza|Kasba|Gram|Tehsil|Block|District)\s+/i, "")
     .replace(/[^\w\s.,'-]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-  if (primary) return primary;
 
-  // Recover English token inside parentheses for labels like "सदर (Sadar)"
+  // Recover English token inside parentheses when outside text is Devanagari/empty (e.g., "बांदा (Banda)")
   const parenMatch = normalized.match(/\(([A-Za-z0-9\s.,'-]+)\)/);
   if (parenMatch && parenMatch[1]) {
-    return parenMatch[1]
+    const insideClean = parenMatch[1]
       .replace(/^(Mauza|Kasba|Gram|Tehsil|Block|District)\s+/i, "")
       .replace(/\s+/g, " ")
       .trim();
+    if (!outsideParens || /^(Tehsil|Block|District|Rural|Urban)$/i.test(outsideParens)) {
+      if (insideClean) return insideClean;
+    }
   }
-  return "";
+  return outsideParens;
 }
+
+export const toCleanEnglish = cleanQueryText;
 
 export function cleanVillageName(raw = "") {
   if (!raw) return "";
@@ -138,12 +147,11 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = DEFAULT_TIMEO
   }
 }
 
-function logLiveApi(apiName, status, payload, rawData) {
+function logLiveApi(apiName, district, status, recordCount, rawData) {
   try {
-    console.log("[REAL-API]", apiName, rawData !== undefined ? rawData : payload);
-    console.log("[LIVE API]", apiName, status, payload);
+    console.log("[REAL-API]", apiName, district || "UP", status, recordCount, rawData ?? "");
   } catch (err) {
-    console.warn("[LIVE API] Console logging error:", err.message);
+    console.warn("[REAL-API] Console logging error:", err.message);
   }
 }
 
@@ -202,7 +210,7 @@ async function queryPhoton({ district, tehsil, block, village }) {
       const { data, httpStatus } = await fetchJsonWithTimeout(url, {}, 8500);
       lastHttpStatus = httpStatus;
       const features = Array.isArray(data?.features) ? data.features : [];
-      logLiveApi("Photon", httpStatus, { query: q, count: features.length, sample: features[0]?.properties?.name || null }, data);
+      logLiveApi("Photon", district, httpStatus, features.length, { query: q, sample: features[0]?.properties?.name || null });
 
       const upFeatures = features.filter((f) => {
         const p = f.properties || {};
@@ -278,7 +286,7 @@ async function queryPhoton({ district, tehsil, block, village }) {
       lastError = err.message;
       lastHttpStatus = err.name === "AbortError" ? "504 Timeout" : (err.httpStatus || err.message);
       if (err.name === "AbortError") timedOut = true;
-      logLiveApi("Photon", lastHttpStatus, { query: q, error: err.message });
+      logLiveApi("Photon", district, lastHttpStatus, 0, { query: q, error: err.message });
     }
   }
 
@@ -314,7 +322,7 @@ async function queryOpenMeteo({ district, tehsil, block, village }) {
           (!r.country_code || r.country_code === "IN") &&
           (r.admin1 || "").toLowerCase().includes("uttar pradesh")
       );
-      logLiveApi("Open-Meteo", httpStatus, { query: name, count: results.length, sample: results[0]?.name || null }, data);
+      logLiveApi("Open-Meteo", district, httpStatus, results.length, { query: name, sample: results[0]?.name || null });
       const isDistrictQuery = district && name.toLowerCase() === district.toLowerCase();
       const matched =
         results.find((r) => matchesUPDistrict(r.admin2 || r.name || "", district)) ||
@@ -349,7 +357,7 @@ async function queryOpenMeteo({ district, tehsil, block, village }) {
       lastError = err.message;
       lastHttpStatus = err.name === "AbortError" ? "504 Timeout" : (err.httpStatus || err.message);
       if (err.name === "AbortError") timedOut = true;
-      logLiveApi("Open-Meteo", lastHttpStatus, { query: name, error: err.message });
+      logLiveApi("Open-Meteo", district, lastHttpStatus, 0, { query: name, error: err.message });
     }
   }
 
@@ -472,7 +480,7 @@ async function queryIndiaPost({ district, tehsil, block, village, pincode }) {
       const { data, httpStatus } = await fetchJsonWithTimeout(url, {}, 8500);
       lastHttpStatus = httpStatus;
       const countRaw = Array.isArray(data) && Array.isArray(data[0]?.PostOffice) ? data[0].PostOffice.length : 0;
-      logLiveApi("India Post", httpStatus, { query: target, totalReturned: countRaw, status: data?.[0]?.Status || "Empty" }, data);
+      logLiveApi("India Post", district, httpStatus, countRaw, { query: target, status: data?.[0]?.Status || "Empty" });
       if (Array.isArray(data) && data[0]?.Status === "Success" && Array.isArray(data[0].PostOffice)) {
         ingestOffices(data[0].PostOffice, "INDIA_POST_OFFICE_LIVE");
         if (villages.length > 0 && detectedPincode) break;
@@ -481,7 +489,7 @@ async function queryIndiaPost({ district, tehsil, block, village, pincode }) {
       lastError = err.message;
       lastHttpStatus = err.name === "AbortError" ? "504 Timeout" : (err.httpStatus || err.message);
       if (err.name === "AbortError") timedOut = true;
-      logLiveApi("India Post", lastHttpStatus, { query: target, error: err.message });
+      logLiveApi("India Post", district, lastHttpStatus, 0, { query: target, error: err.message });
     }
   }
 
@@ -492,14 +500,14 @@ async function queryIndiaPost({ district, tehsil, block, village, pincode }) {
       const { data: pData, httpStatus } = await fetchJsonWithTimeout(pUrl, {}, 8500);
       lastHttpStatus = httpStatus;
       const countRaw = Array.isArray(pData) && Array.isArray(pData[0]?.PostOffice) ? pData[0].PostOffice.length : 0;
-      logLiveApi("India Post PIN", httpStatus, { pincode: detectedPincode, totalReturned: countRaw }, pData);
+      logLiveApi("India Post PIN", district, httpStatus, countRaw, { pincode: detectedPincode });
       if (Array.isArray(pData) && pData[0]?.Status === "Success" && Array.isArray(pData[0].PostOffice)) {
         ingestOffices(pData[0].PostOffice, "INDIA_POST_PINCODE_ZONE");
       }
     } catch (err) {
       lastError = lastError || err.message;
       if (err.name === "AbortError") timedOut = true;
-      logLiveApi("India Post PIN", err.name === "AbortError" ? "504 Timeout" : (err.httpStatus || err.message), {
+      logLiveApi("India Post PIN", district, err.name === "AbortError" ? "504 Timeout" : (err.httpStatus || err.message), 0, {
         pincode: detectedPincode,
         error: err.message,
       });
@@ -570,7 +578,7 @@ export async function queryOverpass({ lat, lng, fetchVillages = true, fetchPolyg
       hadHttp200 = true;
 
       const elements = Array.isArray(data?.elements) ? data.elements : [];
-      logLiveApi("Overpass", httpStatus, { mirror: ep, lat: cLat, lng: cLng, elements: elements.length }, data);
+      logLiveApi("Overpass", district, httpStatus, elements.length, { mirror: ep, lat: cLat, lng: cLng });
       for (const el of elements) {
         if (el.type === "node" && el.tags && (el.tags.name || el.tags["name:en"] || el.tags["name:hi"])) {
           const nameEn = cleanVillageName(el.tags["name:en"] || el.tags.name || "");
@@ -864,6 +872,7 @@ export const fetchLiveLocationData = fetchLiveNamesAndGIS;
 export default {
   fetchLiveNamesAndGIS,
   fetchLiveLocationData,
+  cleanQueryText,
   toCleanEnglish,
   cleanVillageName,
   matchesUPDistrict,

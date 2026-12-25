@@ -12,9 +12,12 @@ import LiveLocationService from "./liveLocationService";
 import {
   fetchLiveNamesAndGIS,
   OVERPASS_MIRRORS,
+  cleanQueryText,
   toCleanEnglish,
   matchesUPDistrict,
 } from "./liveLocationFetcher";
+
+export { OVERPASS_MIRRORS, cleanQueryText, toCleanEnglish, matchesUPDistrict };
 import {
   LISTINGS_STORAGE_KEY,
   USER_PROPS_STORAGE_KEY,

@@ -201,41 +201,25 @@ export function getBlocksForTehsil(district = "Banda", tehsil = "Baberu") {
     }
   }
 
-  // 2. Query master dataset (upBlocksMaster.json)
-  const masterKey = Object.keys(upBlocksMaster).find(
-    (k) => k.toLowerCase() === district.toLowerCase()
-  );
+  // 2. Query master dataset (upBlocksMaster.json) with district alias matching & strict deduplication
+  const masterKey = Object.keys(upBlocksMaster).find((k) => {
+    const kLow = k.toLowerCase();
+    const dLow = district.toLowerCase();
+    return (
+      kLow === dLow ||
+      (dLow === "prayagraj" && kLow === "allahabad") ||
+      (dLow === "ayodhya" && kLow === "faizabad") ||
+      (dLow === "sant ravidas nagar" && kLow === "bhadohi") ||
+      (dLow === "lakhimpur kheri" && kLow === "kheri") ||
+      (dLow === "kasganj" && kLow === "kanshiram nagar") ||
+      (dLow === "gautam buddha nagar" && kLow === "noida")
+    );
+  });
   const districtBlocks = masterKey ? upBlocksMaster[masterKey] || [] : [];
 
-  if (districtBlocks.length > 0) {
-    // If tehsil is given, check if blocks have that tehsil
-    if (tehsil) {
-      const filtered = districtBlocks.filter(
-        (b) =>
-          b.tehsil &&
-          (b.tehsil.toLowerCase() === tehsil.toLowerCase() ||
-            b.tehsil.toLowerCase().includes(tehsil.toLowerCase()) ||
-            tehsil.toLowerCase().includes(b.tehsil.toLowerCase()))
-      );
-      if (filtered.length >= 2) {
-        return filtered.map((b) => ({
-          id: b.id,
-          name: b.nameEn || b.id,
-          nameEn: b.nameEn || b.id,
-          nameHi: b.nameHi || b.nameEn || b.id,
-          displayName: `${b.nameHi || b.id} (${b.nameEn || b.id})`,
-          tehsil: b.tehsil || tehsil,
-          district,
-          isHeadquarters: Boolean(b.isHeadquarters),
-          lat: b.lat,
-          lng: b.lng,
-        }));
-      }
-    }
-
-    // Fallback: Deduplicate & return all blocks of this district so the user has complete clean options
-    const seenDistrictBlocks = new Set();
-    return districtBlocks
+  const formatAndDedupeBlocks = (list) => {
+    const seen = new Set();
+    return list
       .map((b) => {
         const cEn = (b.nameEn || b.id || "").replace(/\s*\([^)]*\)/g, "").trim();
         const cHi = (b.nameHi || cEn).replace(/\s*\([^)]*\)/g, "").trim();
@@ -254,10 +238,31 @@ export function getBlocksForTehsil(district = "Banda", tehsil = "Baberu") {
       })
       .filter((b) => {
         const norm = b.nameEn.toLowerCase();
-        if (!norm || seenDistrictBlocks.has(norm)) return false;
-        seenDistrictBlocks.add(norm);
+        if (!norm || seen.has(norm)) return false;
+        seen.add(norm);
         return true;
       });
+  };
+
+  if (districtBlocks.length > 0) {
+    // If tehsil is given, check if blocks have that tehsil
+    if (tehsil) {
+      const filtered = formatAndDedupeBlocks(
+        districtBlocks.filter(
+          (b) =>
+            b.tehsil &&
+            (b.tehsil.toLowerCase() === tehsil.toLowerCase() ||
+              b.tehsil.toLowerCase().includes(tehsil.toLowerCase()) ||
+              tehsil.toLowerCase().includes(b.tehsil.toLowerCase()))
+        )
+      );
+      if (filtered.length >= 2) {
+        return filtered;
+      }
+    }
+
+    // Fallback: Deduplicate & return all blocks of this district so the user has complete clean options
+    return formatAndDedupeBlocks(districtBlocks);
   }
 
   // 3. Ultimate safeguard: Generate 3 realistic development blocks for this tehsil
