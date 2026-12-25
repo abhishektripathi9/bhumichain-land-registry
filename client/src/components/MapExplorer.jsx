@@ -2522,7 +2522,7 @@ export default function MapExplorer({
                     <div className="p-2 rounded-lg bg-white border border-gray-200">
                       <span className="text-[10px] text-gray-500 block">डाकघर व पिन कोड (India Post Live)</span>
                       <span className="font-black text-emerald-800 text-xs block mt-0.5 truncate">
-                        {activeDossier.postOfficeName || activeDossier.postOffice?.name || "Post Office Lookup"}
+                        {activeDossier.postOfficeName || activeDossier.postOffice?.name || "—"}
                       </span>
                       <span className="text-[10px] font-mono font-bold text-gray-700 block">
                         PIN: {activeDossier.pincode || resolvedPincode || "—"}

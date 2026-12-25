@@ -36,7 +36,9 @@ const setStorageItem = (key, val) => {
   if (typeof window === "undefined") return;
   try {
     localStorage.setItem(key, JSON.stringify(val));
-  } catch (e) {}
+  } catch (e) {
+    console.warn("[LocalRegistryEngine] localStorage write failed:", e.message);
+  }
 };
 
 const INIT_LISTINGS_KEY = LISTINGS_STORAGE_KEY;
@@ -169,7 +171,7 @@ export class LocalRegistryEngine {
         ? await fetchLiveNamesAndGIS({
             district: dist,
             tehsil: teh,
-            forceRefresh: params.refresh === "1" || params.refresh === "true",
+            forceRefresh: true,
             includePolygons: false,
             includeVillages: false,
           })
@@ -199,7 +201,7 @@ export class LocalRegistryEngine {
         district: dist,
         tehsil: teh,
         block: blk,
-        forceRefresh,
+        forceRefresh: true,
       });
 
       return {
@@ -258,7 +260,7 @@ export class LocalRegistryEngine {
         khasra: params.khasra || "",
         lat: parseFloat(params.lat || "0"),
         lng: parseFloat(params.lng || "0"),
-        forceRefresh: params.refresh === "1" || params.refresh === "true",
+        forceRefresh: true,
       });
       return directRes;
     }
@@ -280,7 +282,7 @@ export class LocalRegistryEngine {
         khasra: khasraNo,
         lat: parseFloat(params.lat || "0"),
         lng: parseFloat(params.lng || "0"),
-        forceRefresh,
+        forceRefresh: true,
       });
 
       const history = LiveLocationService.buildDirectBrowserKhasraHistory({

@@ -134,11 +134,12 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = DEFAULT_TIMEO
   }
 }
 
-function logLiveApi(apiName, status, payload) {
+function logLiveApi(apiName, status, payload, rawData) {
   try {
+    console.log("[REAL-API]", apiName, rawData !== undefined ? rawData : payload);
     console.log("[LIVE API]", apiName, status, payload);
   } catch (err) {
-    // Ignore console restrictions in headless/restricted environments
+    console.warn("[LIVE API] Console logging error:", err.message);
   }
 }
 
@@ -152,22 +153,13 @@ function getCacheKey({ district = "", tehsil = "", block = "", village = "", pin
   ].join("|");
 }
 
-function readCache(key) {
-  if (!MEMORY_CACHE.has(key)) return null;
-  const cached = MEMORY_CACHE.get(key);
-  const geoOk = Boolean(cached?.apiStatus?.photon?.ok || cached?.apiStatus?.openMeteo?.ok);
-  const postalOk = Boolean(cached?.apiStatus?.indiaPost?.ok);
-  // Only serve in-session memory cache when live geo AND live postal both succeeded earlier
-  if (geoOk && postalOk) return cached;
+function readCache() {
+  // Network-first architecture: never mask live District/Tehsil/Block/Village/Khasra requests with cached fallbacks
   return null;
 }
 
-function writeCache(key, data) {
-  const geoOk = Boolean(data?.apiStatus?.photon?.ok || data?.apiStatus?.openMeteo?.ok);
-  const postalOk = Boolean(data?.apiStatus?.indiaPost?.ok);
-  if (geoOk && postalOk) {
-    MEMORY_CACHE.set(key, data);
-  }
+function writeCache() {
+  // Intentionally disabled so every live query hits Photon, Open-Meteo, India Post, and Overpass fresh
 }
 
 /**
@@ -206,7 +198,7 @@ async function queryPhoton({ district, tehsil, block, village }) {
       const { data, httpStatus } = await fetchJsonWithTimeout(url, {}, 8500);
       lastHttpStatus = httpStatus;
       const features = Array.isArray(data?.features) ? data.features : [];
-      logLiveApi("Photon", httpStatus, { query: q, count: features.length, sample: features[0]?.properties?.name || null });
+      logLiveApi("Photon", httpStatus, { query: q, count: features.length, sample: features[0]?.properties?.name || null }, data);
 
       const upFeatures = features.filter((f) => {
         const p = f.properties || {};
@@ -318,13 +310,17 @@ async function queryOpenMeteo({ district, tehsil, block, village }) {
           (!r.country_code || r.country_code === "IN") &&
           (r.admin1 || "").toLowerCase().includes("uttar pradesh")
       );
-      logLiveApi("Open-Meteo", httpStatus, { query: name, count: results.length, sample: results[0]?.name || null });
+      logLiveApi("Open-Meteo", httpStatus, { query: name, count: results.length, sample: results[0]?.name || null }, data);
       const isDistrictQuery = district && name.toLowerCase() === district.toLowerCase();
       const matched =
         results.find((r) => matchesUPDistrict(r.admin2 || r.name || "", district)) ||
         (isDistrictQuery ? results[0] : null);
 
       if (matched) {
+        const matchedNameClean = cleanVillageName(matched.name || name).toLowerCase();
+        const isDistrictOnlyMatch =
+          Boolean(village || block) &&
+          matchedNameClean === toCleanEnglish(district).toLowerCase();
         return {
           ok: true,
           httpStatus,
@@ -337,9 +333,7 @@ async function queryOpenMeteo({ district, tehsil, block, village }) {
             county: toCleanEnglish(matched.admin2 || "") || district,
             state: matched.admin1 || "Uttar Pradesh",
             displayName: `${matched.name}, ${toCleanEnglish(matched.admin2 || "") || district}, Uttar Pradesh`,
-            isCoarseDistrict:
-              (matched.name || "").toLowerCase() === district.toLowerCase() &&
-              name.toLowerCase() !== district.toLowerCase(),
+            isCoarseDistrict: isDistrictOnlyMatch,
             query: name,
             source: "OPEN_METEO_LIVE",
           },
@@ -474,7 +468,7 @@ async function queryIndiaPost({ district, tehsil, block, village, pincode }) {
       const { data, httpStatus } = await fetchJsonWithTimeout(url, {}, 8500);
       lastHttpStatus = httpStatus;
       const countRaw = Array.isArray(data) && Array.isArray(data[0]?.PostOffice) ? data[0].PostOffice.length : 0;
-      logLiveApi("India Post", httpStatus, { query: target, totalReturned: countRaw, status: data?.[0]?.Status || "Empty" });
+      logLiveApi("India Post", httpStatus, { query: target, totalReturned: countRaw, status: data?.[0]?.Status || "Empty" }, data);
       if (Array.isArray(data) && data[0]?.Status === "Success" && Array.isArray(data[0].PostOffice)) {
         ingestOffices(data[0].PostOffice, "INDIA_POST_OFFICE_LIVE");
         if (villages.length > 0 && detectedPincode) break;
@@ -494,7 +488,7 @@ async function queryIndiaPost({ district, tehsil, block, village, pincode }) {
       const { data: pData, httpStatus } = await fetchJsonWithTimeout(pUrl, {}, 8500);
       lastHttpStatus = httpStatus;
       const countRaw = Array.isArray(pData) && Array.isArray(pData[0]?.PostOffice) ? pData[0].PostOffice.length : 0;
-      logLiveApi("India Post PIN", httpStatus, { pincode: detectedPincode, totalReturned: countRaw });
+      logLiveApi("India Post PIN", httpStatus, { pincode: detectedPincode, totalReturned: countRaw }, pData);
       if (Array.isArray(pData) && pData[0]?.Status === "Success" && Array.isArray(pData[0].PostOffice)) {
         ingestOffices(pData[0].PostOffice, "INDIA_POST_PINCODE_ZONE");
       }
@@ -573,7 +567,7 @@ async function queryOverpass({ lat, lng, fetchVillages = true, fetchPolygons = t
       lastHttpStatus = httpStatus;
 
       const elements = Array.isArray(data?.elements) ? data.elements : [];
-      logLiveApi("Overpass", httpStatus, { mirror: ep, lat: cLat, lng: cLng, elements: elements.length });
+      logLiveApi("Overpass", httpStatus, { mirror: ep, lat: cLat, lng: cLng, elements: elements.length }, data);
       for (const el of elements) {
         if (el.type === "node" && el.tags && (el.tags.name || el.tags["name:en"] || el.tags["name:hi"])) {
           const nameEn = cleanVillageName(el.tags["name:en"] || el.tags.name || "");

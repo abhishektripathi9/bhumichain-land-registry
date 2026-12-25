@@ -6,6 +6,7 @@
 import { UP_ADMIN_HIERARCHY } from "../data/upCadastralData";
 import {
   fetchLiveNamesAndGIS,
+  fetchLiveLocationData,
   toCleanEnglish,
   matchesUPDistrict,
 } from "./liveLocationFetcher";
@@ -38,6 +39,7 @@ export class LiveLocationService {
       tehsil,
       block,
       village,
+      forceRefresh: true,
       includePolygons: false,
       includeVillages: false,
     });
@@ -45,7 +47,7 @@ export class LiveLocationService {
       return {
         success: true,
         pincode: live.pincode,
-        postOfficeName: live.postOfficeName || `${toCleanEnglish(village) || toCleanEnglish(block)} डाकघर`,
+        postOfficeName: live.postOfficeName || "",
         district: toCleanEnglish(district),
         source: "INDIA_POST_LIVE",
       };
@@ -62,6 +64,7 @@ export class LiveLocationService {
       tehsil,
       block,
       village,
+      forceRefresh: true,
       includePolygons: false,
       includeVillages: false,
     });
@@ -96,6 +99,17 @@ export class LiveLocationService {
     let block = "";
     let district = "";
     let postcode = "";
+
+    if (photonRes.status === "fulfilled" && photonRes.value) {
+      console.log("[REAL-API]", "Photon Reverse", photonRes.value);
+    } else if (photonRes.status === "rejected") {
+      console.warn("[REAL-API] Photon Reverse error:", photonRes.reason?.message);
+    }
+    if (bdcRes.status === "fulfilled" && bdcRes.value) {
+      console.log("[REAL-API]", "BigDataCloud Reverse", bdcRes.value);
+    } else if (bdcRes.status === "rejected") {
+      console.warn("[REAL-API] BigDataCloud Reverse error:", bdcRes.reason?.message);
+    }
 
     if (photonRes.status === "fulfilled" && photonRes.value?.features?.length > 0) {
       const p = photonRes.value.features[0].properties || {};
@@ -197,7 +211,7 @@ export class LiveLocationService {
       village: cleanVillage,
     });
 
-    // TIER 2: Universal real-time live GIS, Postal & Satellite enrichment (works identically for all 75 districts)
+    // Network-first: always prefer real live coordinates & real India Post responses
     const live = await fetchLiveNamesAndGIS({
       district: cleanDistrict,
       tehsil: cleanTehsil,
@@ -205,16 +219,16 @@ export class LiveLocationService {
       village: cleanVillage,
       khasraNo: cleanKhasra,
       pincode: reversePostcode || tier1Match?.pincode || "",
-      forceRefresh,
+      forceRefresh: true,
       includePolygons: true,
       includeVillages: false,
     });
 
-    if (tier1Match?.center?.[0] && tier1Match?.center?.[1]) {
-      [resolvedLat, resolvedLng] = tier1Match.center;
-    } else if (live.lat && live.lng) {
+    if (live.lat && live.lng) {
       resolvedLat = live.lat;
       resolvedLng = live.lng;
+    } else if (tier1Match?.center?.[0] && tier1Match?.center?.[1]) {
+      [resolvedLat, resolvedLng] = tier1Match.center;
     } else if (!resolvedLat || !resolvedLng) {
       if (UP_ADMIN_HIERARCHY[cleanDistrict]?.center) {
         [resolvedLat, resolvedLng] = UP_ADMIN_HIERARCHY[cleanDistrict].center;
@@ -225,7 +239,7 @@ export class LiveLocationService {
     }
 
     const realPin = live.pincode || reversePostcode || tier1Match?.pincode || "—";
-    const poName = live.postOfficeName || live.postOffice?.name || tier1Match?.postOfficeName || (realPin !== "—" ? `${cleanVillage} डाकघर` : "");
+    const poName = live.postOfficeName || live.postOffice?.name || tier1Match?.postOfficeName || "";
     const liveLocalityName = live.liveLocality?.name || live.liveVillageName || poName || cleanVillage;
     const farmlands = live.polygons || [];
 

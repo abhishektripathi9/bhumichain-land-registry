@@ -54,6 +54,7 @@ const isInternalBhumiApiCall = (urlStr) => {
 
     return parsed.pathname.startsWith("/api/") || parsed.pathname.startsWith("/land-registry/api/");
   } catch (e) {
+    console.warn("[apiConfig] Invalid URL passed to fetch:", urlStr, e.message);
     return false;
   }
 };
