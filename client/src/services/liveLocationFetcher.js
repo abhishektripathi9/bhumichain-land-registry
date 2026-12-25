@@ -12,7 +12,7 @@
  */
 
 const MEMORY_CACHE = new Map();
-const SESSION_CACHE_PREFIX = "bhumichain_live_loc_v2:";
+const SESSION_CACHE_PREFIX = "bhumichain_live_loc_v3:";
 const DEFAULT_TIMEOUT_MS = 9000;
 
 const OVERPASS_MIRRORS = [
@@ -20,30 +20,36 @@ const OVERPASS_MIRRORS = [
   "https://overpass.kumi.systems/api/interpreter",
 ];
 
-// UP District Name Aliases (official new names <-> legacy postal/census names)
+// Complete UP District Alias Map (all official renames, postal legacy names, & common spellings across all 75 districts)
 export const UP_DISTRICT_ALIASES = {
   prayagraj: ["prayagraj", "allahabad"],
   ayodhya: ["ayodhya", "faizabad"],
+  varanasi: ["varanasi", "benares", "banaras", "kashi"],
   "sant ravidas nagar": ["bhadohi", "sant ravidas nagar", "sant ravidas nagar (bhadohi)"],
-  bhadohi: ["bhadohi", "sant ravidas nagar"],
+  bhadohi: ["bhadohi", "sant ravidas nagar", "gyanpur"],
   amethi: ["amethi", "sultanpur", "gauriganj", "chhatrapati shahuji maharaj nagar"],
   shamli: ["shamli", "muzaffarnagar", "prabuddh nagar"],
   hapur: ["hapur", "ghaziabad", "panchsheel nagar"],
-  sambhal: ["sambhal", "moradabad", "bheem nagar"],
-  kasganj: ["kasganj", "etah", "kanshiram nagar"],
+  sambhal: ["sambhal", "moradabad", "bheem nagar", "bhim nagar"],
+  kasganj: ["kasganj", "etah", "kanshiram nagar", "kanshi ram nagar"],
   "kanpur nagar": ["kanpur nagar", "kanpur"],
   "kanpur dehat": ["kanpur dehat", "ramabai nagar", "akbarpur"],
   "ambedkar nagar": ["ambedkar nagar", "akbarpur", "faizabad"],
-  "gautam buddha nagar": ["gautam buddha nagar", "noida", "greater noida", "bulandshahr"],
-  "sant kabir nagar": ["sant kabir nagar", "basti", "khalilabad"],
-  kushinagar: ["kushinagar", "padrauna", "deoria"],
+  "gautam buddha nagar": ["gautam buddha nagar", "gautam budh nagar", "noida", "greater noida", "dadri"],
+  "sant kabir nagar": ["sant kabir nagar", "sant kabeer nagar", "basti", "khalilabad"],
+  kushinagar: ["kushinagar", "kushi nagar", "padrauna", "deoria"],
   maharajganj: ["maharajganj", "mahrajganj"],
   siddharthnagar: ["siddharthnagar", "siddharth nagar", "naugarh"],
   shravasti: ["shravasti", "shrawasti", "bhinga"],
-  lakhimpur: ["lakhimpur", "kheri", "lakhimpur kheri"],
   "lakhimpur kheri": ["lakhimpur kheri", "kheri", "lakhimpur"],
+  lakhimpur: ["lakhimpur", "kheri", "lakhimpur kheri"],
   barabanki: ["barabanki", "bara banki"],
-  hathras: ["hathras", "mahamaya nagar"],
+  hathras: ["hathras", "mahamaya nagar", "maha maya nagar"],
+  amroha: ["amroha", "jyotiba phule nagar", "jp nagar"],
+  badaun: ["badaun", "budaun"],
+  raebareli: ["raebareli", "rae bareli"],
+  bulandshahr: ["bulandshahr", "bulandshahar"],
+  muzaffarnagar: ["muzaffarnagar", "muzaffar nagar"],
   baghpat: ["baghpat", "bagpat"],
   kaushambi: ["kaushambi", "kausambi", "allahabad"],
   chandauli: ["chandauli", "varanasi"],
@@ -84,7 +90,9 @@ export function toCleanEnglish(raw = "") {
 
 export function cleanVillageName(raw = "") {
   if (!raw) return "";
-  return raw
+  return String(raw)
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
     .replace(/\s+(B\.O|S\.O|H\.O|SO|BO|HO|Branch Post Office|Sub Post Office|Head Post Office)$/i, "")
     .replace(/^(Mauza|Kasba|Gram|मौजा|कस्बा|ग्राम)\s+/i, "")
     .replace(/\s+/g, " ")
@@ -161,10 +169,13 @@ function writeCache(key, data) {
  */
 async function queryPhoton({ district, tehsil, block, village }) {
   const queries = [];
+  if (village && block && tehsil && district && block.toLowerCase() !== tehsil.toLowerCase()) {
+    queries.push(`${village}, ${block}, ${tehsil}, ${district}, Uttar Pradesh, India`);
+  }
   if (village && block && district) queries.push(`${village}, ${block}, ${district}, Uttar Pradesh, India`);
   if (village && district) queries.push(`${village}, ${district}, Uttar Pradesh, India`);
   if (block && district) queries.push(`${block}, ${district}, Uttar Pradesh, India`);
-  if (tehsil && district && tehsil.toLowerCase() !== block.toLowerCase()) {
+  if (tehsil && district && tehsil.toLowerCase() !== (block || "").toLowerCase()) {
     queries.push(`${tehsil}, ${district}, Uttar Pradesh, India`);
   }
   if (district) queries.push(`${district}, Uttar Pradesh, India`);
@@ -334,9 +345,19 @@ async function queryOpenMeteo({ district, tehsil, block, village }) {
  */
 async function queryIndiaPost({ district, tehsil, block, village, pincode }) {
   const targets = [];
-  if (village) targets.push(village);
-  if (block && !targets.some((t) => t.toLowerCase() === block.toLowerCase())) targets.push(block);
-  if (tehsil && !targets.some((t) => t.toLowerCase() === tehsil.toLowerCase())) targets.push(tehsil);
+  const pushTarget = (t) => {
+    const clean = (t || "").trim();
+    if (clean && !targets.some((x) => x.toLowerCase() === clean.toLowerCase())) {
+      targets.push(clean);
+    }
+  };
+  pushTarget(village);
+  pushTarget(block);
+  pushTarget(tehsil);
+  pushTarget(district);
+  // Also include postal legacy alias when India Post indexes under previous district name
+  const distAliases = UP_DISTRICT_ALIASES[(district || "").toLowerCase()] || [];
+  if (distAliases[1]) pushTarget(distAliases[1]);
 
   const villages = [];
   const postOffices = [];
@@ -583,11 +604,12 @@ async function queryOverpass({ lat, lng, fetchVillages = true, fetchPolygons = t
  * UNIFIED REAL-TIME LIVE LOCATION DATA PIPELINE
  * Works identically for ALL 75 UP Districts, ~348 Tehsils, ~826 Blocks, and every Village.
  */
-export async function fetchLiveLocationData({
+export async function fetchLiveNamesAndGIS({
   district = "",
   tehsil = "",
   block = "",
   village = "",
+  khasraNo = "",
   pincode = "",
   forceRefresh = false,
   includePolygons = true,
@@ -598,6 +620,7 @@ export async function fetchLiveLocationData({
   const cleanBlock = toCleanEnglish(block);
   const cleanVillage = cleanVillageName(toCleanEnglish(village));
   const cleanPin = String(pincode || "").trim();
+  const cleanKhasra = String(khasraNo || "").trim();
 
   const cacheKey = getCacheKey({
     district: cleanDistrict,
@@ -741,6 +764,7 @@ export async function fetchLiveLocationData({
       tehsil: cleanTehsil,
       block: cleanBlock,
       village: cleanVillage,
+      khasraNo: cleanKhasra,
       pincode: cleanPin,
     },
     coordinates: lat && lng ? { lat, lng, source: resolvedCoord?.source || "LIVE_API" } : null,
@@ -776,7 +800,10 @@ export async function fetchLiveLocationData({
   return result;
 }
 
+export const fetchLiveLocationData = fetchLiveNamesAndGIS;
+
 export default {
+  fetchLiveNamesAndGIS,
   fetchLiveLocationData,
   toCleanEnglish,
   cleanVillageName,

@@ -83,6 +83,7 @@ export default function MapExplorer({
   const [isLiveLoading, setIsLiveLoading] = useState(false);
   const [liveLoadingText, setLiveLoadingText] = useState("");
   const abortControllerRef = useRef(null);
+  const requestSeqRef = useRef(0);
   const [liveDistricts, setLiveDistricts] = useState([]);
 
   // 4-Step Progressive Sequential Workflow (District -> Tehsil -> Block -> Village)
@@ -231,6 +232,7 @@ export default function MapExplorer({
     }
     abortControllerRef.current = new AbortController();
     const { signal } = abortControllerRef.current;
+    const reqId = ++requestSeqRef.current;
 
     setLoadingVillages(true);
     setIsLiveLoading(true);
@@ -249,6 +251,7 @@ export default function MapExplorer({
       );
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const data = await r.json();
+      if (reqId !== requestSeqRef.current) return;
 
       if (data.apiStatus) {
         setLiveApiStatus({ ...data.apiStatus, fromCache: data.fromCache });
@@ -285,14 +288,16 @@ export default function MapExplorer({
         setApiErrorMessage(`विकास खंड ${cleanB} (${cleanD}) में कोई लाइव ग्राम नहीं मिला: ${reason}`);
       }
     } catch (e) {
-      if (e.name !== "AbortError") {
+      if (e.name !== "AbortError" && reqId === requestSeqRef.current) {
         setIsApiStatusOpen(true);
         setApiErrorMessage(`लाइव ग्राम लोड त्रुटि (${cleanB}): ${e.message}`);
       }
     } finally {
-      setLoadingVillages(false);
-      setIsLiveLoading(false);
-      setLiveLoadingText("");
+      if (reqId === requestSeqRef.current) {
+        setLoadingVillages(false);
+        setIsLiveLoading(false);
+        setLiveLoadingText("");
+      }
     }
   };
 
@@ -407,6 +412,7 @@ export default function MapExplorer({
     }
     abortControllerRef.current = new AbortController();
     const { signal } = abortControllerRef.current;
+    const reqId = ++requestSeqRef.current;
 
     const newDistrict = toCleanEnglish(rawDistrict);
     setSelectedDistrict(newDistrict);
@@ -459,6 +465,7 @@ export default function MapExplorer({
         return r.json();
       })
       .then((data) => {
+        if (reqId !== requestSeqRef.current) return;
         if (data.success && Array.isArray(data.tehsils) && data.tehsils.length > 0) {
           const seenT = new Set();
           const normalized = [];
@@ -543,6 +550,7 @@ export default function MapExplorer({
     }
     abortControllerRef.current = new AbortController();
     const { signal } = abortControllerRef.current;
+    const reqId = ++requestSeqRef.current;
 
     const newTehsil = toCleanEnglish(rawTehsil);
     const cleanDistrict = toCleanEnglish(selectedDistrict);
@@ -600,6 +608,7 @@ export default function MapExplorer({
         return r.json();
       })
       .then((data) => {
+        if (reqId !== requestSeqRef.current) return;
         if (data.apiStatus) {
           setLiveApiStatus({ ...data.apiStatus, fromCache: data.fromCache });
         }
@@ -696,6 +705,7 @@ export default function MapExplorer({
     }
     abortControllerRef.current = new AbortController();
     const { signal } = abortControllerRef.current;
+    const reqId = ++requestSeqRef.current;
 
     const cleanDistrict = toCleanEnglish(village.district || selectedDistrict);
     const cleanTehsil = toCleanEnglish(village.tehsil || selectedTehsil);
@@ -734,6 +744,7 @@ export default function MapExplorer({
     setLiveLoadingText(`ग्राम ${vHi} (${cleanDistrict}) का लाइव GIS, पिनकोड व भू-मानचित्र लोड हो रहा है...`);
 
     const applyResolvedVillageDossier = async (d, isDirectBrowser = false) => {
+      if (reqId !== requestSeqRef.current) return;
       setActiveDossier(d);
       setSelectedVillage(d.village);
       setSelectedVillageObj({
@@ -1443,6 +1454,7 @@ export default function MapExplorer({
     }
     abortControllerRef.current = new AbortController();
     const { signal } = abortControllerRef.current;
+    const reqId = ++requestSeqRef.current;
 
     const cleanK = normalizeKhasraKey(raw);
     if (!cleanK) return;
@@ -1467,6 +1479,7 @@ export default function MapExplorer({
     );
 
     const applyKhasraLookupResult = (result) => {
+      if (reqId !== requestSeqRef.current) return;
       if (result?.apiStatus) {
         setLiveApiStatus({ ...result.apiStatus, fromCache: result.fromCache });
         if (result.apiStatus.anyTimedOut && !result.isRegisteredRecord) {
@@ -1553,8 +1566,10 @@ export default function MapExplorer({
         }
       }
     } finally {
-      setIsLiveLoading(false);
-      setLiveLoadingText("");
+      if (reqId === requestSeqRef.current) {
+        setIsLiveLoading(false);
+        setLiveLoadingText("");
+      }
     }
   };
 
@@ -2573,12 +2588,12 @@ export default function MapExplorer({
                     {copiedDetails ? (
                       <>
                         <Check className="w-4 h-4 text-emerald-600" />
-                        <span className="text-emerald-700">✓ Copied District/Tehsil/Village/Khasra!</span>
+                        <span className="text-emerald-700">✓ Copied (District, Tehsil, Block, Village, Khasra)!</span>
                       </>
                     ) : (
                       <>
                         <Copy className="w-4 h-4 text-gray-600" />
-                        <span>Copy District / Tehsil / Village / Khasra</span>
+                        <span>Copy Details (District, Tehsil, Block, Village, Khasra)</span>
                       </>
                     )}
                   </button>

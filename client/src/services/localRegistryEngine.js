@@ -9,11 +9,16 @@ import { UP_ADMIN_HIERARCHY, CADASTRAL_PARCELS as UP_CADASTRAL_PARCELS } from ".
 import { getBlocksForTehsil } from "../data/upCompleteHierarchy";
 import DirectLiveCadastre from "./directLiveCadastre";
 import LiveLocationService from "./liveLocationService";
-import { fetchLiveLocationData, toCleanEnglish } from "./liveLocationFetcher";
+import {
+  fetchLiveNamesAndGIS,
+  toCleanEnglish,
+  matchesUPDistrict,
+} from "./liveLocationFetcher";
 import {
   LISTINGS_STORAGE_KEY,
   USER_PROPS_STORAGE_KEY,
   buildSeededMarketplaceListings,
+  getAllVerifiedRegistryRecords,
   normalizeKhasraKey,
 } from "./khasraRegistryLookup";
 
@@ -99,10 +104,9 @@ export class LocalRegistryEngine {
 
     // 2. TEHSILS: GET bhulekh/tehsils?district=...
     if (path.startsWith("bhulekh/tehsils")) {
-      const dist = toCleanEnglish(params.district || "Banda") || "Banda";
-      const dKey =
-        Object.keys(UP_ADMIN_HIERARCHY).find((k) => k.toLowerCase() === dist.toLowerCase()) || "Banda";
-      const dData = UP_ADMIN_HIERARCHY[dKey];
+      const dist = toCleanEnglish(params.district || "");
+      const dKey = Object.keys(UP_ADMIN_HIERARCHY).find((k) => matchesUPDistrict(k, dist)) || dist;
+      const dData = dKey ? UP_ADMIN_HIERARCHY[dKey] : null;
       const seenTeh = new Set();
       const tehsils = dData?.tehsils
         ? Object.keys(dData.tehsils)
@@ -138,9 +142,10 @@ export class LocalRegistryEngine {
 
     // 3. BLOCKS: GET bhulekh/blocks?district=...&tehsil=...
     if (path.startsWith("bhulekh/blocks")) {
-      const dist = toCleanEnglish(params.district || "Banda") || "Banda";
-      const teh = toCleanEnglish(params.tehsil || "Sadar") || "Sadar";
-      const rawBlocks = getBlocksForTehsil(dist, teh);
+      const rawDist = toCleanEnglish(params.district || "");
+      const dist = Object.keys(UP_ADMIN_HIERARCHY).find((k) => matchesUPDistrict(k, rawDist)) || rawDist;
+      const teh = toCleanEnglish(params.tehsil || "");
+      const rawBlocks = dist && teh ? getBlocksForTehsil(dist, teh) : [];
       const seenBlk = new Set();
       const blocks = [];
       for (const b of rawBlocks) {
@@ -159,14 +164,16 @@ export class LocalRegistryEngine {
         });
       }
 
-      // Enrich live Tehsil coordinates + any India Post blocks via unified fetcher
-      const liveTeh = await fetchLiveLocationData({
-        district: dist,
-        tehsil: teh,
-        forceRefresh: params.refresh === "1" || params.refresh === "true",
-        includePolygons: false,
-        includeVillages: false,
-      });
+      // Enrich live Tehsil coordinates + India Post PINs across any of the 75 districts
+      const liveTeh = dist
+        ? await fetchLiveNamesAndGIS({
+            district: dist,
+            tehsil: teh,
+            forceRefresh: params.refresh === "1" || params.refresh === "true",
+            includePolygons: false,
+            includeVillages: false,
+          })
+        : { lat: null, lng: null, pincode: "", apiStatus: null };
 
       return {
         success: true,
@@ -182,8 +189,9 @@ export class LocalRegistryEngine {
 
     // 4. VILLAGES: GET bhulekh/villages?district=...&tehsil=...&block=...
     if (path.startsWith("bhulekh/villages")) {
-      const dist = toCleanEnglish(params.district || "Banda") || "Banda";
-      const teh = toCleanEnglish(params.tehsil || "Sadar") || "Sadar";
+      const rawDist = toCleanEnglish(params.district || "");
+      const dist = Object.keys(UP_ADMIN_HIERARCHY).find((k) => matchesUPDistrict(k, rawDist)) || rawDist;
+      const teh = toCleanEnglish(params.tehsil || "");
       const blk = toCleanEnglish(params.block || teh) || teh;
       const forceRefresh = params.refresh === "1" || params.refresh === "true";
 
@@ -221,18 +229,21 @@ export class LocalRegistryEngine {
 
     // 6. PINCODE: GET bhulekh/pincode?...
     if (path.startsWith("bhulekh/pincode")) {
-      const pinRes = await LiveLocationService.fetchDirectBrowserPincode({
-        village: params.village || "",
-        block: params.block || "",
-        tehsil: params.tehsil || "",
-        district: params.district || "Chitrakoot",
-      });
+      const cleanD = toCleanEnglish(params.district || "");
+      const pinRes = cleanD
+        ? await LiveLocationService.fetchDirectBrowserPincode({
+            village: toCleanEnglish(params.village || ""),
+            block: toCleanEnglish(params.block || ""),
+            tehsil: toCleanEnglish(params.tehsil || ""),
+            district: cleanD,
+          })
+        : null;
       return (
         pinRes || {
-          success: true,
-          pincode: "210207",
-          postOfficeName: `${params.village || "मुख्य"} डाकघर`,
-          source: "DISTRICT_FALLBACK",
+          success: false,
+          pincode: "",
+          postOfficeName: "",
+          source: "UNAVAILABLE",
         }
       );
     }
@@ -506,100 +517,75 @@ export class LocalRegistryEngine {
     // 13. QR VERIFICATION: GET registry/verify/:certId or GET registry/verify?khasra=...
     if (path.startsWith("registry/verify")) {
       const segs = path.split("/");
-      const rawParam = params.khasra || (segs.length > 2 ? segs[2] : "UP-REV-2026-CHIT-104");
+      const rawParam = params.khasra || (segs.length > 2 ? segs[2] : "");
       const query = decodeURIComponent(rawParam).trim();
       const qUp = query.toUpperCase();
 
-      // Match district & khasra intelligently from certificate string or query
-      let dist = "Chitrakoot";
-      let teh = "Rajapur";
-      let blk = "Ramnagar";
-      let vil = "Bardwara";
-      let kh = "104";
-      let lat = 25.3863;
-      let lng = 81.1494;
+      // Match against ALL registered Tier-1 records dynamically (all 75 districts supported symmetrically)
+      const allRecords = getAllVerifiedRegistryRecords();
+      const cleanK = normalizeKhasraKey(query);
+      const matchedRec =
+        allRecords.find(
+          (r) =>
+            (r.registryId && r.registryId.toUpperCase() === qUp) ||
+            (r.id && String(r.id).toUpperCase() === qUp) ||
+            (cleanK && normalizeKhasraKey(r.khasraNumber) === cleanK)
+        ) || null;
 
-      if (qUp.includes("BAND")) {
-        dist = "Banda";
-        teh = "Baberu";
-        blk = "Kamasin";
-        vil = "Sandasani";
-        kh = qUp.split("-").pop() || "208";
-        lat = 25.5412;
-        lng = 80.6841;
-      } else if (qUp.includes("PRAY") || qUp.includes("PRG")) {
-        dist = "Prayagraj";
-        teh = "Karchhana";
-        blk = "Chaka";
-        vil = "Naini";
-        kh = qUp.split("-").pop() || "412";
-        lat = 25.4218;
-        lng = 81.8654;
-      } else if (qUp.includes("LUCK") || qUp.includes("LKO")) {
-        dist = "Lucknow";
-        teh = "Mohanlalganj";
-        blk = "Gosainganj";
-        vil = "Gosainganj";
-        kh = qUp.split("-").pop() || "550";
-        lat = 26.7721;
-        lng = 81.1245;
-      } else if (/^\d+$/.test(query)) {
-        kh = query;
-      } else if (qUp.includes("-")) {
-        const last = qUp.split("-").pop();
-        if (/^\d+$/.test(last)) kh = last;
-      } else if (query.length >= 2) {
-        // Live search village name
-        const found = await DirectLiveCadastre.searchVillagesLive({ query });
-        if (found.length > 0) {
-          vil = found[0].nameEn || vil;
-          dist = found[0].district || dist;
-          teh = found[0].tehsil || teh;
-          blk = found[0].block || blk;
-          lat = found[0].lat || lat;
-          lng = found[0].lng || lng;
-        }
+      if (!matchedRec) {
+        return {
+          success: true,
+          verified: false,
+          isRegisteredRecord: false,
+          certificateId: query || "—",
+          statusBadge: "UNREGISTERED_OFFICIAL_REQUIRED",
+          statusTextHindi: "आधिकारिक सत्यापन हेतु UP Bhulekh पोर्टल देखें",
+          officialPortalUrl: "https://upbhulekh.gov.in",
+          currentOwner: null,
+          pastOwners: [],
+        };
       }
 
       const pinRes = await LiveLocationService.fetchDirectBrowserPincode({
-        village: vil,
-        block: blk,
-        tehsil: teh,
-        district: dist,
+        village: matchedRec.village,
+        block: matchedRec.block || matchedRec.tehsil,
+        tehsil: matchedRec.tehsil,
+        district: matchedRec.district,
       });
-      const pin = pinRes?.pincode || (dist === "Banda" ? "210125" : dist === "Prayagraj" ? "211008" : "210207");
-      const poName = pinRes?.postOfficeName || `${vil} डाकघर`;
+      const pin = pinRes?.pincode || matchedRec.pincode || "—";
+      const poName = pinRes?.postOfficeName || matchedRec.postOfficeName || "";
 
       const hist = LiveLocationService.buildDirectBrowserKhasraHistory({
-        district: dist,
-        tehsil: teh,
-        block: blk,
-        village: vil,
-        khasraNo: kh,
+        district: matchedRec.district,
+        tehsil: matchedRec.tehsil,
+        block: matchedRec.block || matchedRec.tehsil,
+        village: matchedRec.village,
+        khasraNo: matchedRec.khasraNumber,
         pincode: pin,
+        postOfficeName: poName,
       });
 
-      const certId = qUp.startsWith("UP-REV") || qUp.startsWith("IN-UP") ? qUp : hist.certificateId;
-
+      const certId = matchedRec.registryId || hist.certificateId;
       return {
         success: true,
         verified: true,
+        isRegisteredRecord: true,
         certificateId: certId,
         statusBadge: "VERIFIED_CLEAN",
-        statusTextHindi: "✓ प्रमाणित एवं विवाद-मुक्त (Clean Sovereign Title)",
+        statusTextHindi: "✓ प्रमाणित एवं विवाद-मुक्त (BhumiChain Verified Record)",
         pincode: pin,
         postOfficeName: poName,
         record: {
           certificateId: certId,
-          district: dist,
-          tehsil: teh,
-          block: blk,
-          village: vil,
-          khasraNumber: kh,
-          khataNumber: hist.khataNumber,
+          district: matchedRec.district,
+          tehsil: matchedRec.tehsil,
+          block: matchedRec.block || matchedRec.tehsil,
+          village: matchedRec.village,
+          khasraNumber: matchedRec.khasraNumber,
+          khataNumber: matchedRec.khataNumber,
           pincode: pin,
-          lat,
-          lng,
+          lat: matchedRec.center?.[0] || null,
+          lng: matchedRec.center?.[1] || null,
           qrVerificationUrl: `https://abhishek-portfolio-uir4.onrender.com/land-registry/index.html?verify=${certId}`,
         },
         currentOwner: hist.currentOwner,

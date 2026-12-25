@@ -5,7 +5,7 @@
 
 import { UP_ADMIN_HIERARCHY } from "../data/upCadastralData";
 import {
-  fetchLiveLocationData,
+  fetchLiveNamesAndGIS,
   toCleanEnglish,
   matchesUPDistrict,
 } from "./liveLocationFetcher";
@@ -115,21 +115,21 @@ export class LiveLocationService {
       postcode = postcode || b.postcode || "";
     }
 
-    let matchedDist = "Prayagraj";
+    let matchedDist = "";
     if (district) {
       const found = Object.keys(UP_ADMIN_HIERARCHY).find((d) => matchesUPDistrict(district, d));
       if (found) matchedDist = found;
     }
 
-    const dObj = UP_ADMIN_HIERARCHY[matchedDist];
-    const tehsil = dObj?.tehsils ? Object.keys(dObj.tehsils)[0] : "Sadar";
+    const dObj = matchedDist ? UP_ADMIN_HIERARCHY[matchedDist] : null;
+    const tehsil = dObj?.tehsils ? Object.keys(dObj.tehsils)[0] : "";
     block = block || tehsil;
 
     return {
       village: toCleanEnglish(village) || tehsil,
       block: toCleanEnglish(block),
       tehsil: toCleanEnglish(tehsil),
-      district: matchedDist,
+      district: matchedDist || toCleanEnglish(district),
       postcode,
     };
   }
@@ -172,10 +172,9 @@ export class LiveLocationService {
       } catch (e) {}
     }
 
-    cleanDistrict = cleanDistrict || "Banda";
-    cleanTehsil = cleanTehsil || "Sadar";
+    cleanTehsil = cleanTehsil || cleanBlock;
     cleanBlock = cleanBlock || cleanTehsil;
-    cleanVillage = cleanVillage || cleanBlock;
+    cleanVillage = cleanVillage || cleanBlock || cleanTehsil || cleanDistrict;
     const cleanKhasra = khasra ? normalizeKhasraKey(khasra) : "";
 
     // TIER 1: Exact local / on-chain / registered record match FIRST
@@ -196,12 +195,13 @@ export class LiveLocationService {
       village: cleanVillage,
     });
 
-    // TIER 2: Always run live GIS, Postal & Satellite enrichment (Photon + Open-Meteo + India Post + Overpass)
-    const live = await fetchLiveLocationData({
+    // TIER 2: Universal real-time live GIS, Postal & Satellite enrichment (works identically for all 75 districts)
+    const live = await fetchLiveNamesAndGIS({
       district: cleanDistrict,
       tehsil: cleanTehsil,
       block: cleanBlock,
       village: cleanVillage,
+      khasraNo: cleanKhasra,
       pincode: reversePostcode || tier1Match?.pincode || "",
       forceRefresh,
       includePolygons: true,
