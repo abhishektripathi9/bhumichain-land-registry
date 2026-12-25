@@ -12,6 +12,7 @@ import KhatauniModal from "./KhatauniModal";
 import SearchSelectBox from "./SearchSelectBox";
 import { getBlocksForTehsil } from "../data/upCompleteHierarchy";
 import DirectLiveCadastre from "../services/directLiveCadastre";
+import { toCleanEnglish } from "../services/liveLocationFetcher";
 import {
   Search,
   Layers,
@@ -42,6 +43,8 @@ import {
   Loader2,
   ShoppingBag,
   Tag,
+  RefreshCw,
+  Wifi,
 } from "lucide-react";
 
 export default function MapExplorer({
@@ -94,6 +97,10 @@ export default function MapExplorer({
   const [khasraInput, setKhasraInput] = useState("");
   const [searchNotification, setSearchNotification] = useState("");
   const [apiErrorMessage, setApiErrorMessage] = useState("");
+  const [liveApiStatus, setLiveApiStatus] = useState(null);
+  const [isApiStatusOpen, setIsApiStatusOpen] = useState(false);
+  const [loadingTehsils, setLoadingTehsils] = useState(false);
+  const [loadingBlocks, setLoadingBlocks] = useState(false);
   const [activeKhasraHistory, setActiveKhasraHistory] = useState(null);
   const villageDropdownRef = useRef(null);
 
@@ -236,9 +243,22 @@ export default function MapExplorer({
   const tehsilData = (selectedTehsil && districtData?.tehsils?.[selectedTehsil]) ? districtData.tehsils[selectedTehsil] : null;
   const localVillages = (selectedBlock && tehsilData?.villages) ? Object.keys(tehsilData.villages) : [];
 
-  // Dynamic Villages Synced from /api/bhulekh/villages (Pre-cached & Overpass API with Mirror Fallback)
+  // Dynamic Villages Synced from Unified Live API Pipeline
   const [remoteVillages, setRemoteVillages] = useState([]);
   const [loadingVillages, setLoadingVillages] = useState(false);
+
+  // Deduplicated local villages for selected tehsil (never shadows live results)
+  const seenLocalV = new Set();
+  const dedupedLocalVillages = [];
+  if (selectedBlock && tehsilData?.villages) {
+    Object.keys(tehsilData.villages).forEach((vKey) => {
+      const c = toCleanEnglish(vKey);
+      if (c && !seenLocalV.has(c.toLowerCase())) {
+        seenLocalV.add(c.toLowerCase());
+        dedupedLocalVillages.push(vKey);
+      }
+    });
+  }
 
   // On-mount: Fetch all 75 Official UP Districts from Live Backend API
   useEffect(() => {
@@ -269,7 +289,7 @@ export default function MapExplorer({
     return () => document.removeEventListener("mousedown", handleOutsideClick);
   }, []);
 
-  // Statewide Real-Time Search Debounce (Across all 75 Districts & 351 Tehsils)
+  // Statewide Real-Time Search Debounce (Across all 75 Districts & 348 Tehsils)
   useEffect(() => {
     const clean = (statewideQuery || "").trim();
     if (!clean || clean.length < 2) {
@@ -295,94 +315,118 @@ export default function MapExplorer({
     return () => clearTimeout(timer);
   }, [statewideQuery]);
 
-  // Fetch villages whenever District, Tehsil, and Block are all selected
-  useEffect(() => {
-    if (!selectedDistrict || !selectedTehsil || !selectedBlock) {
-      setRemoteVillages([]);
-      setTotalTehsilVillages(0);
-      return;
+  // Unified Block Village Loader (single source of truth, prevents duplicate race conditions)
+  const loadVillagesForSelection = async (dist, teh, blk, forceRefresh = false) => {
+    const cleanD = toCleanEnglish(dist);
+    const cleanT = toCleanEnglish(teh);
+    const cleanB = toCleanEnglish(blk);
+    if (!cleanD || !cleanT || !cleanB) return;
+
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
     }
+    abortControllerRef.current = new AbortController();
+    const { signal } = abortControllerRef.current;
 
-    let isMounted = true;
     setLoadingVillages(true);
+    setIsLiveLoading(true);
+    setLiveLoadingText(
+      `विकास खंड ${cleanB} (${cleanD}) के वास्तविक ग्राम व पिनकोड लाइव API से लोड हो रहे हैं...`
+    );
 
-    const harvestFallback = () => {
-      const bObj = availableBlocks.find((b) => b.nameEn === selectedBlock || b.nameHi === selectedBlock);
-      const bLat = bObj?.lat || districtData?.center?.[0] || 25.42;
-      const bLng = bObj?.lng || districtData?.center?.[1] || 81.86;
-      DirectLiveCadastre.harvestVillagesForBlock({
-        district: selectedDistrict,
-        tehsil: selectedTehsil,
-        block: selectedBlock,
-        blockLat: bLat,
-        blockLng: bLng,
-      }).then((res) => {
-        if (isMounted && res && Array.isArray(res.villages) && res.villages.length > 0) {
-          setRemoteVillages(res.villages);
-          setTotalTehsilVillages(res.count || res.villages.length);
-          if (res.pincode) setResolvedPincode(res.pincode);
+    try {
+      const r = await fetch(
+        getApiUrl(
+          `bhulekh/villages?district=${encodeURIComponent(cleanD)}&tehsil=${encodeURIComponent(
+            cleanT
+          )}&block=${encodeURIComponent(cleanB)}${forceRefresh ? "&refresh=1" : ""}`
+        ),
+        { signal }
+      );
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const data = await r.json();
+
+      if (data.apiStatus) {
+        setLiveApiStatus({ ...data.apiStatus, fromCache: data.fromCache });
+        if (data.apiStatus.anyTimedOut && (!data.villages || data.villages.length === 0)) {
+          setIsApiStatusOpen(true);
         }
-      }).catch((err) => console.warn("DirectLiveCadastre harvest error:", err));
-    };
+      }
 
-    fetch(
-      getApiUrl(
-        `bhulekh/villages?district=${encodeURIComponent(selectedDistrict)}&tehsil=${encodeURIComponent(
-          selectedTehsil
-        )}&block=${encodeURIComponent(selectedBlock)}`
-      )
-    )
-      .then((r) => {
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        return r.json();
-      })
-      .then((data) => {
-        if (isMounted && data.success && Array.isArray(data.villages) && data.villages.length > 0) {
-          setRemoteVillages(data.villages);
-          setTotalTehsilVillages(data.totalVillages || data.villages.length);
-          if (data.pincode) setResolvedPincode(data.pincode);
-        } else {
-          harvestFallback();
-        }
-      })
-      .catch((e) => {
-        console.warn("Village sync fallback to DirectLiveCadastre:", e.message);
-        harvestFallback();
-      })
-      .finally(() => {
-        if (isMounted) setLoadingVillages(false);
-      });
+      if (data.lat && data.lng && mapInstanceRef.current) {
+        mapInstanceRef.current.flyTo([data.lat, data.lng], 13.5, { duration: 1.4 });
+      }
 
-    return () => {
-      isMounted = false;
-    };
-  }, [selectedDistrict, selectedTehsil, selectedBlock]);
+      if (data.pincode) {
+        setResolvedPincode(data.pincode);
+      }
 
-  // Combined Villages Map & List (Static Local + Dynamic LGD/Overpass Sync)
+      if (Array.isArray(data.villages) && data.villages.length > 0) {
+        setRemoteVillages(data.villages);
+        const vCount = data.totalVillages || data.villages.length;
+        setTotalTehsilVillages(vCount);
+        setIsVillageDropdownOpen(true);
+        setApiErrorMessage("");
+        setSearchNotification(
+          language === "hi"
+            ? `🌾 विकास खंड ${cleanB} • ${vCount} वास्तविक ग्राम प्राप्त (${data.pincode ? `पिन: ${data.pincode}` : "लाइव GIS"})`
+            : `🌾 Block ${cleanB} • ${vCount} live villages loaded`
+        );
+        setTimeout(() => setSearchNotification(""), 5000);
+      } else {
+        setRemoteVillages([]);
+        setTotalTehsilVillages(0);
+        setIsApiStatusOpen(true);
+        const reason = data.apiStatus?.errors?.join(" | ") || "Live APIs returned 0 rural settlements for this block.";
+        setApiErrorMessage(`विकास खंड ${cleanB} (${cleanD}) में कोई लाइव ग्राम नहीं मिला: ${reason}`);
+      }
+    } catch (e) {
+      if (e.name !== "AbortError") {
+        setIsApiStatusOpen(true);
+        setApiErrorMessage(`लाइव ग्राम लोड त्रुटि (${cleanB}): ${e.message}`);
+      }
+    } finally {
+      setLoadingVillages(false);
+      setIsLiveLoading(false);
+      setLiveLoadingText("");
+    }
+  };
+
+  // Combined Villages Map & List (Deduplicated Static Local + Dynamic Live API Sync)
   const combinedVillagesMap = new Map();
-  localVillages.forEach((vKey) => {
+  dedupedLocalVillages.forEach((vKey) => {
     const vInfo = tehsilData?.villages?.[vKey];
-    combinedVillagesMap.set(vKey, {
+    const cleanName = toCleanEnglish(vInfo?.nameEn || vKey) || vKey;
+    const dedupeKey = cleanName.toLowerCase();
+    if (!dedupeKey) return;
+    combinedVillagesMap.set(dedupeKey, {
       code: vInfo?.code || "162100",
-      nameEn: vInfo?.nameEn || vKey,
-      nameHi: vInfo?.nameHi || vKey,
+      nameEn: cleanName,
+      nameHi: (vInfo?.nameHi || cleanName).replace(/\s*\([^)]*\)/g, "").trim() || cleanName,
       center: vInfo?.center || districtData?.center,
       lat: vInfo?.center?.[0] || districtData?.center?.[0],
       lng: vInfo?.center?.[1] || districtData?.center?.[1],
       zoom: vInfo?.zoom || 16.8,
+      source: "UP_CADASTRE",
     });
   });
 
   remoteVillages.forEach((rv) => {
-    const key = rv.nameEn || rv.nameHi;
-    if (!combinedVillagesMap.has(key)) {
-      combinedVillagesMap.set(key, {
-        code: String(rv.code || rv.lgdCode || "162100"),
-        nameEn: rv.nameEn || key,
-        nameHi: rv.nameHi || rv.nameEn || key,
-        center: rv.center || [rv.lat, rv.lng],
-        lat: rv.lat || rv.center?.[0] || districtData?.center?.[0],
-        lng: rv.lng || rv.center?.[1] || districtData?.center?.[1],
+    const cleanName = toCleanEnglish(rv.nameEn || rv.nameHi || "");
+    const dedupeKey = cleanName.toLowerCase();
+    if (!dedupeKey) return;
+    const existing = combinedVillagesMap.get(dedupeKey);
+    if (!existing || rv.lat || rv.pincode) {
+      combinedVillagesMap.set(dedupeKey, {
+        code: String(rv.code || rv.lgdCode || existing?.code || "162100"),
+        nameEn: cleanName,
+        nameHi: (rv.nameHi || existing?.nameHi || cleanName).replace(/\s*\([^)]*\)/g, "").trim() || cleanName,
+        center: (rv.lat && rv.lng) ? [rv.lat, rv.lng] : (rv.center || existing?.center || districtData?.center),
+        lat: rv.lat || rv.center?.[0] || existing?.lat || districtData?.center?.[0],
+        lng: rv.lng || rv.center?.[1] || existing?.lng || districtData?.center?.[1],
+        pincode: rv.pincode || existing?.pincode || resolvedPincode || "",
+        block: toCleanEnglish(rv.block || selectedBlock || existing?.block || ""),
+        source: rv.source || existing?.source || "LIVE_API",
         zoom: 16.8,
       });
     }
@@ -453,13 +497,14 @@ export default function MapExplorer({
     });
 
   // Step 1: District Selector Change Handler (Strict Fetch-Live-First & Abort In-Flight)
-  const handleDistrictChange = (newDistrict) => {
+  const handleDistrictChange = (rawDistrict) => {
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
     }
     abortControllerRef.current = new AbortController();
     const { signal } = abortControllerRef.current;
 
+    const newDistrict = toCleanEnglish(rawDistrict);
     setSelectedDistrict(newDistrict);
     onDistrictChange?.(newDistrict);
     setSelectedTehsil("");
@@ -470,11 +515,15 @@ export default function MapExplorer({
     setRemoteVillages([]);
     setTotalTehsilVillages(0);
     setAvailableBlocks([]);
+    setDynamicTehsils([]);
     setIsVillageDropdownOpen(false);
     setActiveVillageParcels([]);
     setActiveDossier(null);
     setSelectedParcelId("");
     setHighlightedParcelId("");
+    setResolvedPincode("");
+    setLiveApiStatus(null);
+    setApiErrorMessage("");
 
     if (!newDistrict) {
       setActiveStepOpen(null);
@@ -487,14 +536,15 @@ export default function MapExplorer({
     // Auto-advance to Step 2: Tehsil
     setActiveStepOpen(2);
 
-    const dData = UP_ADMIN_HIERARCHY[newDistrict] || liveDistricts.find((d) => d.id === newDistrict);
+    const dData = UP_ADMIN_HIERARCHY[newDistrict] || liveDistricts.find((d) => toCleanEnglish(d.id) === newDistrict);
     if (mapInstanceRef.current && dData?.center) {
       mapInstanceRef.current.flyTo([dData.center[0], dData.center[1]], 10.8, { duration: 1.5 });
     }
 
     // Automatically load all Sub-Districts (Tehsils) belonging to that District from Live API
+    setLoadingTehsils(true);
     setIsLiveLoading(true);
-    setLiveLoadingText("तहसील सूची लाइव सरकारी API से लोड हो रही है...");
+    setLiveLoadingText(`जनपद ${newDistrict} की तहसील सूची लोड हो रही है...`);
 
     fetch(getApiUrl(`bhulekh/tehsils?district=${encodeURIComponent(newDistrict)}`), { signal })
       .then((r) => {
@@ -503,34 +553,40 @@ export default function MapExplorer({
       })
       .then((data) => {
         if (data.success && Array.isArray(data.tehsils) && data.tehsils.length > 0) {
-          const normalized = data.tehsils.map((t, idx) => {
-            const en = typeof t === "string" ? t : (t.nameEn || t.name || t.id || `tehsil-${idx}`);
-            const rawHi = typeof t === "object" ? (t.nameHi || t.name || en) : en;
-            const cleanHi = (rawHi || "").replace(/\s*\([^)]*\)/g, "").trim();
-            const cleanEn = (en || "").replace(/\s*\([^)]*\)/g, "").trim();
-            return {
-              id: cleanEn || en,
-              name: cleanEn || en,
-              nameEn: cleanEn || en,
-              nameHi: cleanHi || cleanEn || en,
+          const seenT = new Set();
+          const normalized = [];
+          data.tehsils.forEach((t, idx) => {
+            const rawEn = typeof t === "string" ? t : (t.nameEn || t.name || t.id || `tehsil-${idx}`);
+            const cleanEn = toCleanEnglish(rawEn) || rawEn;
+            const key = cleanEn.toLowerCase();
+            if (!cleanEn || seenT.has(key)) return;
+            seenT.add(key);
+            const rawHi = typeof t === "object" ? (t.nameHi || t.name || cleanEn) : cleanEn;
+            const cleanHi = (rawHi || "").replace(/\s*\([^)]*\)/g, "").trim() || cleanEn;
+            normalized.push({
+              id: cleanEn,
+              name: cleanEn,
+              nameEn: cleanEn,
+              nameHi: cleanHi,
               displayName: cleanHi && cleanEn && cleanHi !== cleanEn ? `${cleanHi} (${cleanEn})` : cleanHi || cleanEn,
               center: t.center,
               zoom: t.zoom,
               totalVillages: t.totalVillages || 100,
-            };
+            });
           });
           setDynamicTehsils(normalized);
         } else if (dData?.tehsils) {
           const fallback = Object.keys(dData.tehsils).map((t) => {
             const tObj = dData.tehsils[t] || {};
-            const rawHi = tObj.nameHi || t;
-            const cleanHi = rawHi.replace(/\s*\([^)]*\)/g, "").trim();
+            const cleanEn = toCleanEnglish(t) || t;
+            const rawHi = tObj.nameHi || cleanEn;
+            const cleanHi = rawHi.replace(/\s*\([^)]*\)/g, "").trim() || cleanEn;
             return {
-              id: t,
-              name: t,
-              nameEn: t,
+              id: cleanEn,
+              name: cleanEn,
+              nameEn: cleanEn,
               nameHi: cleanHi,
-              displayName: cleanHi && t && cleanHi !== t ? `${cleanHi} (${t})` : cleanHi || t,
+              displayName: cleanHi && cleanEn && cleanHi !== cleanEn ? `${cleanHi} (${cleanEn})` : cleanHi || cleanEn,
               totalVillages: tObj?.villages ? (Array.isArray(tObj.villages) ? tObj.villages.length : Object.keys(tObj.villages).length) : 100,
             };
           });
@@ -543,14 +599,15 @@ export default function MapExplorer({
           if (dData?.tehsils) {
             const fallback = Object.keys(dData.tehsils).map((t) => {
               const tObj = dData.tehsils[t] || {};
-              const rawHi = tObj.nameHi || t;
-              const cleanHi = rawHi.replace(/\s*\([^)]*\)/g, "").trim();
+              const cleanEn = toCleanEnglish(t) || t;
+              const rawHi = tObj.nameHi || cleanEn;
+              const cleanHi = rawHi.replace(/\s*\([^)]*\)/g, "").trim() || cleanEn;
               return {
-                id: t,
-                name: t,
-                nameEn: t,
+                id: cleanEn,
+                name: cleanEn,
+                nameEn: cleanEn,
                 nameHi: cleanHi,
-                displayName: cleanHi && t && cleanHi !== t ? `${cleanHi} (${t})` : cleanHi || t,
+                displayName: cleanHi && cleanEn && cleanHi !== cleanEn ? `${cleanHi} (${cleanEn})` : cleanHi || cleanEn,
                 totalVillages: tObj?.villages ? (Array.isArray(tObj.villages) ? tObj.villages.length : Object.keys(tObj.villages).length) : 100,
               };
             });
@@ -559,6 +616,7 @@ export default function MapExplorer({
         }
       })
       .finally(() => {
+        setLoadingTehsils(false);
         setIsLiveLoading(false);
         setLiveLoadingText("");
       });
@@ -572,13 +630,15 @@ export default function MapExplorer({
   };
 
   // Step 2: Tehsil Selector Change Handler
-  const handleTehsilChange = (newTehsil) => {
+  const handleTehsilChange = (rawTehsil) => {
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
     }
     abortControllerRef.current = new AbortController();
     const { signal } = abortControllerRef.current;
 
+    const newTehsil = toCleanEnglish(rawTehsil);
+    const cleanDistrict = toCleanEnglish(selectedDistrict);
     setSelectedTehsil(newTehsil);
     setSelectedBlock("");
     setSelectedVillage("");
@@ -591,6 +651,7 @@ export default function MapExplorer({
     setActiveDossier(null);
     setSelectedParcelId("");
     setHighlightedParcelId("");
+    setApiErrorMessage("");
 
     if (!newTehsil) {
       setAvailableBlocks([]);
@@ -601,7 +662,7 @@ export default function MapExplorer({
     // Auto-advance to Step 3: Block
     setActiveStepOpen(3);
 
-    const dynTeh = dynamicTehsils?.find((t) => (t.nameEn || t.name || t.id) === newTehsil);
+    const dynTeh = dynamicTehsils?.find((t) => toCleanEnglish(t.nameEn || t.name || t.id) === newTehsil);
     const tData = districtData?.tehsils?.[newTehsil];
     const targetCenter = dynTeh?.center || tData?.center || districtData?.center || [26.85, 80.95];
 
@@ -609,54 +670,73 @@ export default function MapExplorer({
       mapInstanceRef.current.flyTo([targetCenter[0], targetCenter[1]], 12.5, { duration: 1.5 });
     }
 
-    // 1. Authoritative complete blocks for this Tehsil (Guaranteed 100% of real blocks)
-    const authoritativeBlocks = getBlocksForTehsil(selectedDistrict, newTehsil);
+    // 1. Authoritative baseline blocks for this Tehsil
+    const authoritativeBlocks = getBlocksForTehsil(cleanDistrict, newTehsil);
     if (authoritativeBlocks && authoritativeBlocks.length > 0) {
       setAvailableBlocks(authoritativeBlocks);
     }
 
-    // 2. Fetch Development Blocks for this specific Tehsil via Live API (if server online)
+    // 2. Fetch Development Blocks + live Tehsil center + PIN codes via Unified Pipeline
+    setLoadingBlocks(true);
     setIsLiveLoading(true);
-    setLiveLoadingText("विकास खंड (Blocks) लाइव LGD व डाक API से लोड हो रहे हैं...");
+    setLiveLoadingText(`तहसील ${newTehsil} (${cleanDistrict}) के विकास खंड व लाइव निर्देशांक लोड हो रहे हैं...`);
 
-    fetch(getApiUrl(`bhulekh/blocks?district=${encodeURIComponent(selectedDistrict)}&tehsil=${encodeURIComponent(newTehsil)}`), { signal })
+    fetch(
+      getApiUrl(`bhulekh/blocks?district=${encodeURIComponent(cleanDistrict)}&tehsil=${encodeURIComponent(newTehsil)}`),
+      { signal }
+    )
       .then((r) => {
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         return r.json();
       })
       .then((data) => {
+        if (data.apiStatus) {
+          setLiveApiStatus({ ...data.apiStatus, fromCache: data.fromCache });
+        }
+        if (data.tehsilCenter && Array.isArray(data.tehsilCenter) && mapInstanceRef.current) {
+          mapInstanceRef.current.flyTo([data.tehsilCenter[0], data.tehsilCenter[1]], 12.6, { duration: 1.4 });
+        }
+        if (data.pincode) {
+          setResolvedPincode(data.pincode);
+        }
         if (data.success && Array.isArray(data.blocks) && data.blocks.length > 0) {
-          const normalizedBlocks = data.blocks.map((b, idx) => {
-            const en = typeof b === "string" ? b : (b.nameEn || b.name || b.id || `block-${idx}`);
-            const rawHi = typeof b === "object" ? (b.nameHi || b.name || en) : en;
-            const cleanHi = (rawHi || "").replace(/\s*\([^)]*\)/g, "").trim();
-            const cleanEn = (en || "").replace(/\s*\([^)]*\)/g, "").trim();
-            return {
-              id: cleanEn || en,
-              name: cleanEn || en,
-              nameEn: cleanEn || en,
-              nameHi: cleanHi || cleanEn || en,
+          const seenB = new Set();
+          const normalizedBlocks = [];
+          data.blocks.forEach((b, idx) => {
+            const rawEn = typeof b === "string" ? b : (b.nameEn || b.name || b.id || `block-${idx}`);
+            const cleanEn = toCleanEnglish(rawEn) || rawEn;
+            const key = cleanEn.toLowerCase();
+            if (!cleanEn || seenB.has(key)) return;
+            seenB.add(key);
+            const rawHi = typeof b === "object" ? (b.nameHi || b.name || cleanEn) : cleanEn;
+            const cleanHi = (rawHi || "").replace(/\s*\([^)]*\)/g, "").trim() || cleanEn;
+            normalizedBlocks.push({
+              id: cleanEn,
+              name: cleanEn,
+              nameEn: cleanEn,
+              nameHi: cleanHi,
               displayName: cleanHi && cleanEn && cleanHi !== cleanEn ? `${cleanHi} (${cleanEn})` : cleanHi || cleanEn,
-              tehsil: b.tehsil || newTehsil,
-              district: selectedDistrict,
+              tehsil: toCleanEnglish(b.tehsil || newTehsil),
+              district: cleanDistrict,
               isHeadquarters: Boolean(b.isHeadquarters),
               lat: b.lat,
               lng: b.lng,
               raw: b,
-            };
+            });
           });
           setAvailableBlocks(normalizedBlocks);
         } else if (!authoritativeBlocks || authoritativeBlocks.length === 0) {
-          setAvailableBlocks(getBlocksForTehsil(selectedDistrict, newTehsil));
+          setAvailableBlocks(getBlocksForTehsil(cleanDistrict, newTehsil));
         }
       })
       .catch((e) => {
         if (e.name !== "AbortError") {
           console.warn("Blocks fetch error, using authoritative hierarchy:", e.message);
-          setAvailableBlocks(getBlocksForTehsil(selectedDistrict, newTehsil));
+          setAvailableBlocks(getBlocksForTehsil(cleanDistrict, newTehsil));
         }
       })
       .finally(() => {
+        setLoadingBlocks(false);
         setIsLiveLoading(false);
         setLiveLoadingText("");
       });
@@ -669,25 +749,21 @@ export default function MapExplorer({
     setTimeout(() => setSearchNotification(""), 4000);
   };
 
-  // Step 3: Block Selector Change Handler
-  const handleBlockChange = (newBlock) => {
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-    }
-    abortControllerRef.current = new AbortController();
-    const { signal } = abortControllerRef.current;
-
+  // Step 3: Block Selector Change Handler (Unified Live Village Fetcher)
+  const handleBlockChange = (rawBlock) => {
+    const newBlock = toCleanEnglish(rawBlock);
     setSelectedBlock(newBlock);
     setSelectedVillage("");
     setSelectedVillageObj(null);
     setVillageSearchQuery("");
+    setRemoteVillages([]);
     setActiveVillageParcels([]);
     setActiveDossier(null);
     setSelectedParcelId("");
     setHighlightedParcelId("");
+    setApiErrorMessage("");
 
     if (!newBlock) {
-      setRemoteVillages([]);
       setTotalTehsilVillages(0);
       setIsVillageDropdownOpen(false);
       setActiveStepOpen(null);
@@ -696,95 +772,11 @@ export default function MapExplorer({
 
     // Auto-advance to Step 4: Village
     setActiveStepOpen(4);
-
-    const bObj = availableBlocks.find((b) => b.nameEn === newBlock || b.nameHi === newBlock);
-    const bLat = bObj?.lat || districtData?.center?.[0] || 25.42;
-    const bLng = bObj?.lng || districtData?.center?.[1] || 81.86;
-
-    // Fly map to that Block's coordinates (zoom 13.5)
-    if (mapInstanceRef.current && bLat && bLng) {
-      mapInstanceRef.current.flyTo([bLat, bLng], 13.5, { duration: 1.5 });
-    }
-
-    // Fetch villages filtered specifically for this block via 3-source live harvester
-    setLoadingVillages(true);
-    setIsLiveLoading(true);
-    setLiveLoadingText(`विकास खंड ${bObj?.nameHi || newBlock} के सभी असली गाँव लाइव GIS व सरकारी APIs से लोड हो रहे हैं...`);
-
-    fetch(
-      getApiUrl(
-        `bhulekh/villages?district=${encodeURIComponent(selectedDistrict)}&tehsil=${encodeURIComponent(
-          selectedTehsil
-        )}&block=${encodeURIComponent(newBlock)}`
-      ),
-      { signal }
-    )
-      .then((r) => {
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        return r.json();
-      })
-      .then((data) => {
-        if (data.success && Array.isArray(data.villages) && data.villages.length > 0) {
-          setRemoteVillages(data.villages);
-          const vCount = data.totalVillages || data.villages.length;
-          setTotalTehsilVillages(vCount);
-          if (data.pincode) {
-            setResolvedPincode(data.pincode);
-          }
-          setIsVillageDropdownOpen(true);
-          setApiErrorMessage("");
-          setSearchNotification(
-            language === "hi"
-              ? `🌾 विकास खंड ${bObj?.nameHi || newBlock} • कुल ग्राम: ${vCount} उपलब्ध`
-              : `🌾 Block ${newBlock} • Total Villages: ${vCount} available`
-          );
-          setTimeout(() => setSearchNotification(""), 6000);
-        } else {
-          // Direct Live Cadastre harvest (India Post + OSM Overpass + Baseline)
-          DirectLiveCadastre.harvestVillagesForBlock({
-            district: selectedDistrict,
-            tehsil: selectedTehsil,
-            block: newBlock,
-            blockLat: bLat,
-            blockLng: bLng,
-          }).then((res) => {
-            if (res && Array.isArray(res.villages) && res.villages.length > 0) {
-              setRemoteVillages(res.villages);
-              setTotalTehsilVillages(res.count || res.villages.length);
-              if (res.pincode) setResolvedPincode(res.pincode);
-              setIsVillageDropdownOpen(true);
-            }
-          }).catch(console.warn);
-        }
-      })
-      .catch((e) => {
-        if (e.name !== "AbortError") {
-          console.warn("Block villages sync fallback to DirectLiveCadastre:", e.message);
-          DirectLiveCadastre.harvestVillagesForBlock({
-            district: selectedDistrict,
-            tehsil: selectedTehsil,
-            block: newBlock,
-            blockLat: bLat,
-            blockLng: bLng,
-          }).then((res) => {
-            if (res && Array.isArray(res.villages) && res.villages.length > 0) {
-              setRemoteVillages(res.villages);
-              setTotalTehsilVillages(res.count || res.villages.length);
-              if (res.pincode) setResolvedPincode(res.pincode);
-              setIsVillageDropdownOpen(true);
-            }
-          }).catch(console.warn);
-        }
-      })
-      .finally(() => {
-        setLoadingVillages(false);
-        setIsLiveLoading(false);
-        setLiveLoadingText("");
-      });
+    loadVillagesForSelection(selectedDistrict, selectedTehsil, newBlock, false);
   };
 
   // Step 4: Village Selector / Combobox Click Handler (Atomic Live Dossier Sync)
-  const handleSelectVillage = async (village) => {
+  const handleSelectVillage = async (village, forceRefresh = false) => {
     if (!village) return;
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
@@ -792,31 +784,42 @@ export default function MapExplorer({
     abortControllerRef.current = new AbortController();
     const { signal } = abortControllerRef.current;
 
-    const vName = typeof village === "string" ? village : (village.nameEn || village.nameHi);
-    const vHi = typeof village === "object" ? (village.nameHi || vName) : vName;
+    const cleanDistrict = toCleanEnglish(village.district || selectedDistrict);
+    const cleanTehsil = toCleanEnglish(village.tehsil || selectedTehsil);
+    const vName = toCleanEnglish(typeof village === "string" ? village : (village.nameEn || village.nameHi)) || "Village";
+    const vHi = typeof village === "object" ? ((village.nameHi || vName).replace(/\s*\([^)]*\)/g, "").trim() || vName) : vName;
     const vCode = typeof village === "object" ? String(village.code || village.lgdCode || "162100") : "162100";
-    const vBlk = village.block || selectedBlock || selectedTehsil;
-    const lat = parseFloat(village.lat || village.center?.[0] || districtData?.center?.[0] || 0);
-    const lng = parseFloat(village.lng || village.center?.[1] || districtData?.center?.[1] || 0);
+    const vBlk = toCleanEnglish(village.block || selectedBlock || cleanTehsil) || cleanTehsil;
+    const hasExactCoords =
+      typeof village === "object" &&
+      Number.isFinite(Number(village.lat ?? village.center?.[0])) &&
+      Number.isFinite(Number(village.lng ?? village.center?.[1]));
+    const lat = hasExactCoords ? parseFloat(village.lat ?? village.center?.[0]) : "";
+    const lng = hasExactCoords ? parseFloat(village.lng ?? village.center?.[1]) : "";
 
     setSelectedVillage(vName);
-    setSelectedVillageObj(typeof village === "object" ? village : { nameEn: vName, nameHi: vHi, code: vCode, lat, lng, block: vBlk });
+    setSelectedVillageObj(
+      typeof village === "object"
+        ? { ...village, nameEn: vName, nameHi: vHi, block: vBlk }
+        : { nameEn: vName, nameHi: vHi, code: vCode, block: vBlk }
+    );
     setVillageSearchQuery("");
     setIsVillageDropdownOpen(false);
     setActiveStepOpen(null);
+    setApiErrorMessage("");
 
-    // Fetch Atomic Live Village Dossier (Nominatim + India Post + Overpass + 13-Column Khatauni)
+    // Fetch Atomic Live Village Dossier (Photon + India Post + Open-Meteo + Overpass)
     setIsLiveLoading(true);
-    setLiveLoadingText("लाइव API से असली डेटा निकाला जा रहा है...");
+    setLiveLoadingText(`ग्राम ${vHi} (${cleanDistrict}) का लाइव GIS, पिनकोड व भू-मानचित्र लोड हो रहा है...`);
 
     try {
       const res = await fetch(
         getApiUrl(
-          `bhulekh/live-village-dossier?district=${encodeURIComponent(
-            selectedDistrict
-          )}&tehsil=${encodeURIComponent(selectedTehsil)}&block=${encodeURIComponent(
-            vBlk
-          )}&village=${encodeURIComponent(vName)}&khasra=104&lat=${lat || ""}&lng=${lng || ""}`
+          `bhulekh/live-village-dossier?district=${encodeURIComponent(cleanDistrict)}&tehsil=${encodeURIComponent(
+            cleanTehsil
+          )}&block=${encodeURIComponent(vBlk)}&village=${encodeURIComponent(vName)}&khasra=104${
+            lat !== "" && lng !== "" ? `&lat=${lat}&lng=${lng}` : ""
+          }${forceRefresh ? "&refresh=1" : ""}`
         ),
         { signal }
       );
@@ -824,6 +827,9 @@ export default function MapExplorer({
         throw new Error(`Server returned HTTP ${res.status}`);
       }
       const data = await res.json();
+      if (data.apiStatus) {
+        setLiveApiStatus({ ...data.apiStatus, fromCache: data.fromCache });
+      }
 
       if (data.success && data.dossier) {
         const d = data.dossier;
@@ -899,12 +905,16 @@ export default function MapExplorer({
       } else {
         // Fallback: Direct Browser Live-API Resolution
         const fallbackDossier = await LiveLocationService.buildDirectBrowserVillageDossier({
-          district: selectedDistrict,
-          tehsil: selectedTehsil,
+          district: cleanDistrict,
+          tehsil: cleanTehsil,
           block: vBlk,
           village: vName,
           khasra: "104",
+          forceRefresh,
         });
+        if (fallbackDossier?.apiStatus) {
+          setLiveApiStatus({ ...fallbackDossier.apiStatus, fromCache: fallbackDossier.fromCache });
+        }
 
         if (fallbackDossier?.success && fallbackDossier.dossier) {
           const d = fallbackDossier.dossier;
@@ -951,12 +961,16 @@ export default function MapExplorer({
         console.warn("Village live dossier sync error, trying direct browser fallback:", e.message);
         try {
           const fallbackDossier = await LiveLocationService.buildDirectBrowserVillageDossier({
-            district: selectedDistrict,
-            tehsil: selectedTehsil,
+            district: cleanDistrict,
+            tehsil: cleanTehsil,
             block: vBlk,
             village: vName,
             khasra: "104",
+            forceRefresh,
           });
+          if (fallbackDossier?.apiStatus) {
+            setLiveApiStatus({ ...fallbackDossier.apiStatus, fromCache: fallbackDossier.fromCache });
+          }
           if (fallbackDossier?.success && fallbackDossier.dossier) {
             const d = fallbackDossier.dossier;
             setActiveDossier(d);
@@ -1821,27 +1835,139 @@ export default function MapExplorer({
 
       {/* 2. COMPACT SEARCH & REVENUE CONTROLS (Positioned Above Map to maximize height) */}
       <div className="bg-white border-b border-gray-200 px-4 py-2 space-y-2 flex-shrink-0 shadow-xs z-20">
-        {/* Real-time External API Error Alert Box */}
+        {/* Real-time External API Error Alert Box with Retry & Official Portal Link */}
         {apiErrorMessage && (
-          <div className="p-3 bg-red-600 text-white rounded-xl shadow-md border border-red-700 flex items-start justify-between animate-in fade-in duration-200">
-            <div className="flex items-start space-x-2.5">
-              <AlertTriangle className="w-5 h-5 text-white flex-shrink-0 mt-0.5" />
-              <div>
+          <div className="p-2.5 bg-red-600 text-white rounded-xl shadow-md border border-red-700 flex flex-wrap items-center justify-between gap-2 animate-in fade-in duration-200">
+            <div className="flex items-start space-x-2.5 min-w-0 flex-1">
+              <AlertTriangle className="w-4 h-4 text-white flex-shrink-0 mt-0.5" />
+              <div className="min-w-0">
                 <span className="font-bold text-xs block">
-                  {language === "hi" ? "सरकारी व लाइव API विफलता (Live API Alert)" : "Live Government API Alert"}
+                  {language === "hi" ? "लाइव API स्थिति / चेतावनी (Live API Alert)" : "Live Government API Alert"}
                 </span>
-                <p className="text-xs text-red-100 mt-0.5 font-mono break-all">
+                <p className="text-[11px] text-red-100 mt-0.5 font-mono break-all">
                   {apiErrorMessage}
                 </p>
               </div>
             </div>
-            <button
-              onClick={() => setApiErrorMessage("")}
-              className="text-white hover:text-red-200 p-1 rounded-lg hover:bg-red-700 cursor-pointer flex-shrink-0 ml-2"
-              title="खारिज करें (Dismiss)"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="flex items-center space-x-1.5 flex-shrink-0">
+              {(selectedBlock || selectedVillage) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (selectedVillageObj) {
+                      handleSelectVillage(selectedVillageObj, true);
+                    } else if (selectedDistrict && selectedTehsil && selectedBlock) {
+                      loadVillagesForSelection(selectedDistrict, selectedTehsil, selectedBlock, true);
+                    }
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-white text-red-700 hover:bg-red-50 font-bold text-[11px] flex items-center space-x-1 cursor-pointer shadow-xs"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Retry Live Fetch</span>
+                </button>
+              )}
+              <a
+                href="https://upbhulekh.gov.in"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-2.5 py-1 rounded-lg bg-red-800/80 hover:bg-red-900 text-white font-bold text-[11px] flex items-center space-x-1 border border-red-400/40"
+              >
+                <ExternalLink className="w-3 h-3" />
+                <span>UPBhulekh</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => setApiErrorMessage("")}
+                className="text-white hover:text-red-200 p-1 rounded-lg hover:bg-red-700 cursor-pointer flex-shrink-0"
+                title="खारिज करें (Dismiss)"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Collapsible Live API Pipeline Telemetry & Verification Bar */}
+        {(liveApiStatus || selectedDistrict) && (
+          <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-1 text-[11px]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setIsApiStatusOpen((prev) => !prev)}
+                className="flex items-center space-x-1.5 text-slate-700 hover:text-emerald-800 font-bold cursor-pointer"
+              >
+                <Wifi className={`w-3.5 h-3.5 ${liveApiStatus?.anyTimedOut ? "text-amber-500" : "text-emerald-600"}`} />
+                <span>
+                  Live GIS &amp; Postal API Status
+                  {liveApiStatus?.fromCache ? " (Cached)" : liveApiStatus ? " (Live Synced)" : ""}
+                </span>
+                {resolvedPincode && (
+                  <span className="ml-1 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-mono text-[10px]">
+                    PIN: {resolvedPincode}
+                  </span>
+                )}
+                {isApiStatusOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              </button>
+
+              <div className="flex items-center space-x-2">
+                {selectedBlock && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (selectedVillageObj) {
+                        handleSelectVillage(selectedVillageObj, true);
+                      } else {
+                        loadVillagesForSelection(selectedDistrict, selectedTehsil, selectedBlock, true);
+                      }
+                    }}
+                    disabled={isLiveLoading}
+                    className="px-2 py-0.5 rounded bg-white border border-slate-300 hover:border-emerald-500 hover:text-emerald-700 text-slate-700 font-bold flex items-center space-x-1 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${isLiveLoading ? "animate-spin" : ""}`} />
+                    <span>Retry Live Fetch</span>
+                  </button>
+                )}
+                <a
+                  href="https://upbhulekh.gov.in"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 text-emerald-800 font-bold flex items-center space-x-1"
+                >
+                  <ExternalLink className="w-3 h-3" />
+                  <span>upbhulekh.gov.in</span>
+                </a>
+              </div>
+            </div>
+
+            {isApiStatusOpen && (
+              <div className="mt-1.5 pt-1.5 border-t border-slate-200 flex flex-wrap items-center gap-2 text-[10px] font-mono">
+                {liveApiStatus ? (
+                  <>
+                    <span className={`px-2 py-0.5 rounded ${liveApiStatus.photon?.ok ? "bg-emerald-100 text-emerald-800" : liveApiStatus.photon?.timedOut ? "bg-red-100 text-red-700" : "bg-slate-200 text-slate-700"}`}>
+                      Photon: {liveApiStatus.photon?.ok ? `ok (${liveApiStatus.photon.count || 0})` : (liveApiStatus.photon?.error || (liveApiStatus.photon?.timedOut ? "timeout" : "empty"))}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded ${liveApiStatus.indiaPost?.ok ? "bg-emerald-100 text-emerald-800" : liveApiStatus.indiaPost?.timedOut ? "bg-red-100 text-red-700" : "bg-slate-200 text-slate-700"}`}>
+                      IndiaPost: {liveApiStatus.indiaPost?.ok ? `ok (${liveApiStatus.indiaPost.count || 0}${liveApiStatus.indiaPost.pincode ? ` • ${liveApiStatus.indiaPost.pincode}` : ""})` : (liveApiStatus.indiaPost?.error || (liveApiStatus.indiaPost?.timedOut ? "timeout" : "empty"))}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded ${liveApiStatus.openMeteo?.ok ? "bg-emerald-100 text-emerald-800" : !liveApiStatus.openMeteo?.usedFallback ? "bg-slate-100 text-slate-500" : "bg-amber-100 text-amber-800"}`}>
+                      Open-Meteo: {liveApiStatus.openMeteo?.ok ? "ok (fallback)" : !liveApiStatus.openMeteo?.usedFallback ? "standby" : (liveApiStatus.openMeteo?.error || "empty")}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded ${liveApiStatus.overpass?.ok ? "bg-emerald-100 text-emerald-800" : liveApiStatus.overpass?.timedOut ? "bg-amber-100 text-amber-800" : "bg-slate-100 text-slate-600"}`}>
+                      Overpass GIS: {liveApiStatus.overpass?.ok ? `ok (${liveApiStatus.overpass.villageCount || 0}v, ${liveApiStatus.overpass.polygonCount || 0}p)` : (liveApiStatus.overpass?.error || "standby")}
+                    </span>
+                    {Array.isArray(liveApiStatus.errors) && liveApiStatus.errors.length > 0 && (
+                      <span className="text-red-700 font-semibold">
+                        Reasons: {liveApiStatus.errors.join(" • ")}
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <span className="text-slate-500">
+                    Step 3 (Block) या Step 4 (Village) चुनने पर Photon, India Post, Open-Meteo व Overpass लाइव स्थिति यहाँ दिखेगी।
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -2063,16 +2189,17 @@ export default function MapExplorer({
                 placeholder="यहाँ क्लिक करें या तहसील खोजें..."
                 disabled={!selectedDistrict}
                 disabledText="🔒 पहले जिला चुनें"
+                loading={loadingTehsils}
                 items={(dynamicTehsils && dynamicTehsils.length > 0 ? dynamicTehsils : availableTehsils).map((t, idx) => {
                   const en = typeof t === "object" ? (t.nameEn || t.name || t.id || `tehsil-${idx}`) : t;
-                  const tInfo = districtData?.tehsils?.[en];
-                  const rawHi = typeof t === "object" ? (t.nameHi || tInfo?.nameHi || en) : (tInfo?.nameHi || en);
-                  const cleanHi = (rawHi || "").replace(/\s*\([^)]*\)/g, "").trim();
-                  const cleanEn = (en || "").replace(/\s*\([^)]*\)/g, "").trim();
+                  const cleanEn = toCleanEnglish(en) || en;
+                  const tInfo = districtData?.tehsils?.[cleanEn];
+                  const rawHi = typeof t === "object" ? (t.nameHi || tInfo?.nameHi || cleanEn) : (tInfo?.nameHi || cleanEn);
+                  const cleanHi = (rawHi || "").replace(/\s*\([^)]*\)/g, "").trim() || cleanEn;
                   return {
-                    id: cleanEn || en,
-                    nameEn: cleanEn || en,
-                    nameHi: cleanHi || cleanEn || en,
+                    id: cleanEn,
+                    nameEn: cleanEn,
+                    nameHi: cleanHi,
                     displayName: cleanHi && cleanEn && cleanHi !== cleanEn ? `${cleanHi} (${cleanEn})` : cleanHi || cleanEn,
                     subtitle: selectedDistrict ? `जनपद: ${UP_ADMIN_HIERARCHY[selectedDistrict]?.nameHi || selectedDistrict}` : "",
                     raw: t,
@@ -2094,17 +2221,18 @@ export default function MapExplorer({
                 placeholder="यहाँ क्लिक करें या ब्लॉक खोजें..."
                 disabled={!selectedTehsil}
                 disabledText="🔒 पहले तहसील चुनें"
+                loading={loadingBlocks}
                 items={availableBlocks.map((blk, idx) => {
                   const en = typeof blk === "object" ? (blk.nameEn || blk.name || blk.id || `block-${idx}`) : blk;
-                  const rawHi = typeof blk === "object" ? (blk.nameHi || blk.name || en) : en;
-                  const cleanHi = (rawHi || "").replace(/\s*\([^)]*\)/g, "").trim();
-                  const cleanEn = (en || "").replace(/\s*\([^)]*\)/g, "").trim();
+                  const cleanEn = toCleanEnglish(en) || en;
+                  const rawHi = typeof blk === "object" ? (blk.nameHi || blk.name || cleanEn) : cleanEn;
+                  const cleanHi = (rawHi || "").replace(/\s*\([^)]*\)/g, "").trim() || cleanEn;
                   return {
-                    id: cleanEn || en,
-                    nameEn: cleanEn || en,
-                    nameHi: cleanHi || cleanEn || en,
+                    id: cleanEn,
+                    nameEn: cleanEn,
+                    nameHi: cleanHi,
                     displayName: cleanHi && cleanEn && cleanHi !== cleanEn ? `${cleanHi} (${cleanEn})` : cleanHi || cleanEn,
-                    subtitle: blk.tehsil ? `तहसील: ${blk.tehsil}` : (selectedTehsil ? `तहसील: ${selectedTehsil}` : ""),
+                    subtitle: blk.tehsil ? `तहसील: ${toCleanEnglish(blk.tehsil)}` : (selectedTehsil ? `तहसील: ${selectedTehsil}` : ""),
                     badge: blk.isHeadquarters ? "मुख्यालय" : "",
                     raw: blk,
                   };

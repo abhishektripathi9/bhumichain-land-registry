@@ -9,6 +9,7 @@ import { UP_ADMIN_HIERARCHY, CADASTRAL_PARCELS as UP_CADASTRAL_PARCELS } from ".
 import { getBlocksForTehsil } from "../data/upCompleteHierarchy";
 import DirectLiveCadastre from "./directLiveCadastre";
 import LiveLocationService from "./liveLocationService";
+import { fetchLiveLocationData, toCleanEnglish } from "./liveLocationFetcher";
 
 const getStorageItem = (key, fallback) => {
   if (typeof window === "undefined") return fallback;
@@ -241,71 +242,115 @@ export class LocalRegistryEngine {
 
     // 2. TEHSILS: GET bhulekh/tehsils?district=...
     if (path.startsWith("bhulekh/tehsils")) {
-      const dist = params.district || "Banda";
+      const dist = toCleanEnglish(params.district || "Banda") || "Banda";
       const dKey =
         Object.keys(UP_ADMIN_HIERARCHY).find((k) => k.toLowerCase() === dist.toLowerCase()) || "Banda";
       const dData = UP_ADMIN_HIERARCHY[dKey];
+      const seenTeh = new Set();
       const tehsils = dData?.tehsils
-        ? Object.keys(dData.tehsils).map((tKey) => {
-            const tObj = dData.tehsils[tKey] || {};
-            const cleanHi = (tObj.nameHi || tKey).replace(/\s*\([^)]*\)/g, "").trim();
-            const cleanEn = tKey.replace(/\s*\([^)]*\)/g, "").trim();
-            return {
-              id: cleanEn,
-              name: cleanEn,
-              nameEn: cleanEn,
-              nameHi: cleanHi,
-              displayName: cleanHi && cleanEn && cleanHi !== cleanEn ? `${cleanHi} (${cleanEn})` : cleanHi || cleanEn,
-              district: dKey,
-              center: tObj.center || dData.center || [26.85, 80.95],
-              zoom: tObj.zoom || 13,
-              totalVillages: tObj.villages
-                ? Array.isArray(tObj.villages)
-                  ? tObj.villages.length
-                  : Object.keys(tObj.villages).length
-                : 45,
-            };
-          })
+        ? Object.keys(dData.tehsils)
+            .map((tKey) => {
+              const tObj = dData.tehsils[tKey] || {};
+              const cleanEn = toCleanEnglish(tKey);
+              const cleanHi = (tObj.nameHi || cleanEn).replace(/\s*\([^)]*\)/g, "").trim();
+              return {
+                id: cleanEn,
+                name: cleanEn,
+                nameEn: cleanEn,
+                nameHi: cleanHi || cleanEn,
+                displayName: cleanHi && cleanEn && cleanHi !== cleanEn ? `${cleanHi} (${cleanEn})` : cleanHi || cleanEn,
+                district: dKey,
+                center: tObj.center || dData.center || [26.85, 80.95],
+                zoom: tObj.zoom || 13,
+                totalVillages: tObj.villages
+                  ? Array.isArray(tObj.villages)
+                    ? tObj.villages.length
+                    : Object.keys(tObj.villages).length
+                  : 45,
+              };
+            })
+            .filter((t) => {
+              const norm = t.nameEn.toLowerCase();
+              if (!norm || seenTeh.has(norm)) return false;
+              seenTeh.add(norm);
+              return true;
+            })
         : [];
       return { success: true, district: dKey, count: tehsils.length, tehsils };
     }
 
     // 3. BLOCKS: GET bhulekh/blocks?district=...&tehsil=...
     if (path.startsWith("bhulekh/blocks")) {
-      const dist = params.district || "Banda";
-      const teh = params.tehsil || "Baberu";
-      const blocks = getBlocksForTehsil(dist, teh);
-      return { success: true, district: dist, tehsil: teh, count: blocks.length, blocks };
-    }
+      const dist = toCleanEnglish(params.district || "Banda") || "Banda";
+      const teh = toCleanEnglish(params.tehsil || "Sadar") || "Sadar";
+      const rawBlocks = getBlocksForTehsil(dist, teh);
+      const seenBlk = new Set();
+      const blocks = [];
+      for (const b of rawBlocks) {
+        const cleanEn = toCleanEnglish(b.nameEn || b.name || b.id);
+        const norm = cleanEn.toLowerCase();
+        if (!cleanEn || seenBlk.has(norm)) continue;
+        seenBlk.add(norm);
+        const cleanHi = (b.nameHi || cleanEn).replace(/\s*\([^)]*\)/g, "").trim();
+        blocks.push({
+          ...b,
+          id: cleanEn,
+          name: cleanEn,
+          nameEn: cleanEn,
+          nameHi: cleanHi || cleanEn,
+          displayName: cleanHi && cleanEn && cleanHi !== cleanEn ? `${cleanHi} (${cleanEn})` : cleanHi || cleanEn,
+        });
+      }
 
-    // 4. VILLAGES: GET bhulekh/villages?district=...&tehsil=...&block=...
-    if (path.startsWith("bhulekh/villages")) {
-      const dist = params.district || "Banda";
-      const teh = params.tehsil || "Baberu";
-      const blk = params.block || "Baberu";
-      const blocks = getBlocksForTehsil(dist, teh);
-      const matchedB = blocks.find((b) => (b.nameEn || b.id).toLowerCase() === blk.toLowerCase());
-      const distCenter = UP_ADMIN_HIERARCHY[dist]?.center || [25.5469, 80.7013];
-      const bLat = parseFloat(params.lat || matchedB?.lat || distCenter[0]);
-      const bLng = parseFloat(params.lng || matchedB?.lng || distCenter[1]);
-
-      const harvest = await DirectLiveCadastre.harvestVillagesForBlock({
+      // Enrich live Tehsil coordinates + any India Post blocks via unified fetcher
+      const liveTeh = await fetchLiveLocationData({
         district: dist,
         tehsil: teh,
-        block: blk,
-        blockLat: bLat,
-        blockLng: bLng,
+        forceRefresh: params.refresh === "1" || params.refresh === "true",
+        includePolygons: false,
+        includeVillages: false,
       });
 
       return {
         success: true,
         district: dist,
         tehsil: teh,
+        tehsilCenter: liveTeh.lat && liveTeh.lng ? [liveTeh.lat, liveTeh.lng] : null,
+        pincode: liveTeh.pincode || "",
+        count: blocks.length,
+        blocks,
+        apiStatus: liveTeh.apiStatus,
+      };
+    }
+
+    // 4. VILLAGES: GET bhulekh/villages?district=...&tehsil=...&block=...
+    if (path.startsWith("bhulekh/villages")) {
+      const dist = toCleanEnglish(params.district || "Banda") || "Banda";
+      const teh = toCleanEnglish(params.tehsil || "Sadar") || "Sadar";
+      const blk = toCleanEnglish(params.block || teh) || teh;
+      const forceRefresh = params.refresh === "1" || params.refresh === "true";
+
+      const harvest = await DirectLiveCadastre.harvestVillagesForBlock({
+        district: dist,
+        tehsil: teh,
+        block: blk,
+        forceRefresh,
+      });
+
+      return {
+        success: harvest.success,
+        district: dist,
+        tehsil: teh,
         block: blk,
         pincode: harvest.pincode,
+        postOfficeName: harvest.postOfficeName,
+        lat: harvest.lat,
+        lng: harvest.lng,
         count: harvest.villages.length,
         totalVillages: harvest.villages.length,
         villages: harvest.villages,
+        apiStatus: harvest.apiStatus,
+        fromCache: harvest.fromCache,
       };
     }
 
@@ -338,13 +383,14 @@ export class LocalRegistryEngine {
     // 7. LIVE DOSSIER: GET bhulekh/live-village-dossier?...
     if (path.startsWith("bhulekh/live-village-dossier")) {
       const directRes = await LiveLocationService.buildDirectBrowserVillageDossier({
-        district: params.district || "",
-        tehsil: params.tehsil || "",
-        block: params.block || "",
-        village: params.village || "",
+        district: toCleanEnglish(params.district || ""),
+        tehsil: toCleanEnglish(params.tehsil || ""),
+        block: toCleanEnglish(params.block || ""),
+        village: toCleanEnglish(params.village || ""),
         khasra: params.khasra || "104",
         lat: parseFloat(params.lat || "0"),
         lng: parseFloat(params.lng || "0"),
+        forceRefresh: params.refresh === "1" || params.refresh === "true",
       });
       return directRes;
     }

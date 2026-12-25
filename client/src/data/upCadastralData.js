@@ -667,7 +667,7 @@ export const UP_ADMIN_HIERARCHY = {
     "zoom": 13,
     "baseCircleRate": 4200,
     "tehsils": {
-      "Sadar (Noida)": {
+      "Sadar": {
         "nameHi": "सदर (नोएडा)",
         "villages": {
           "Sector 150": {
@@ -1475,7 +1475,7 @@ export const UP_ADMIN_HIERARCHY = {
     "zoom": 13,
     "baseCircleRate": 1950,
     "tehsils": {
-      "Koil (Sadar)": {
+      "Koil": {
         "nameHi": "कोल (सदर)",
         "villages": {
           "Tala Nagari": {
@@ -8571,8 +8571,8 @@ export const UP_ADMIN_HIERARCHY = {
           }
         }
       },
-      "Mughalsarai (Pt. Deen Dayal)": {
-        "nameHi": "Mughalsarai (Pt. Deen Dayal)",
+      "Mughalsarai": {
+        "nameHi": "मुगलसराय (पं. दीनदयाल उपाध्याय)",
         "villages": {
           "Mughalsarai (Pt. Deen Dayal) Kasba": {
             "code": "104001",

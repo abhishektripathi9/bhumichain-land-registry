@@ -1,27 +1,22 @@
 /**
  * Client-Side Direct Browser Live-API Service for BhumiChain
- * Uses 100% CORS-verified public APIs directly from the user's browser:
- * - India Post API (api.postalpincode.in - ACAO: *)
- * - Photon OSM Forward & Reverse Geocoder (photon.komoot.io - ACAO: *)
- * - BigDataCloud Reverse Geocode (api.bigdatacloud.net - ACAO: *)
- * - Open-Meteo Geocoding (geocoding-api.open-meteo.com - ACAO: *)
- * - Overpass GIS Mirror (maps.mail.ru first - ACAO: *)
+ * Built cleanly on top of the unified `liveLocationFetcher` pipeline.
  */
 
-import DirectLiveCadastre from "./directLiveCadastre";
 import { UP_ADMIN_HIERARCHY } from "../data/upCadastralData";
+import {
+  fetchLiveLocationData,
+  toCleanEnglish,
+  matchesUPDistrict,
+} from "./liveLocationFetcher";
 
-const OVERPASS_ENDPOINTS = [
-  "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
-  "https://overpass.kumi.systems/api/interpreter",
-  "https://overpass-api.de/api/interpreter",
-];
-
-async function fetchWithTimeout(url, options = {}, timeoutMs = 5500) {
+async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 8500) {
   const controller = new AbortController();
   const id = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...options, signal: controller.signal });
+    const res = await fetch(url, { ...options, signal: controller.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
   } finally {
     clearTimeout(id);
   }
@@ -29,86 +24,51 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 5500) {
 
 export class LiveLocationService {
   /**
-   * 1. Direct Browser India Post Pincode Lookup
+   * 1. Direct Browser India Post Pincode Lookup via unified pipeline
    */
-  static async fetchDirectBrowserPincode({ village = "", block = "", tehsil = "", district = "Chitrakoot" }) {
-    const cleanVillage = (village || "").replace(/^(Mauza|Kasba|Gram|मौजा|कस्बा|ग्राम)\s+/i, "").trim();
-    const cleanBlock = (block || "").replace(/\s*\([^)]*\)/g, "").trim();
-    const cleanTehsil = (tehsil || "").replace(/\s*\([^)]*\)/g, "").trim();
-    const cleanDistrict = (district || "").toLowerCase().trim();
-
-    const targets = [];
-    if (cleanVillage) targets.push(cleanVillage);
-    if (cleanBlock && !targets.includes(cleanBlock)) targets.push(cleanBlock);
-    if (cleanTehsil && !targets.includes(cleanTehsil)) targets.push(cleanTehsil);
-
-    const matchedOffices = [];
-
-    for (const target of targets) {
-      try {
-        const url = `https://api.postalpincode.in/postoffice/${encodeURIComponent(target)}`;
-        const res = await fetchWithTimeout(url, {}, 5000);
-        if (!res.ok) continue;
-        const data = await res.json();
-
-        if (Array.isArray(data) && data[0]?.Status === "Success" && Array.isArray(data[0].PostOffice)) {
-          const offices = data[0].PostOffice;
-          const upOffices = offices.filter((po) => {
-            const isUP = (po.State || "").toLowerCase() === "uttar pradesh";
-            const poDist = (po.District || "").toLowerCase();
-            const distMatch =
-              !cleanDistrict ||
-              poDist.includes(cleanDistrict) ||
-              cleanDistrict.includes(poDist) ||
-              (cleanDistrict.includes("prayag") && poDist.includes("allahabad")) ||
-              (cleanDistrict.includes("ayodhya") && poDist.includes("faizabad"));
-            return isUP && distMatch;
-          });
-
-          if (upOffices.length > 0) {
-            matchedOffices.push(...upOffices);
-            break; // Stop early once matching UP district offices are found
-          }
-        }
-      } catch (e) {
-        // Continue to next target
-      }
-    }
-
-    if (matchedOffices.length > 0) {
-      const vLower = cleanVillage.toLowerCase();
-      const bLower = cleanBlock.toLowerCase();
-
-      let chosen = matchedOffices.find((po) => (po.Name || "").toLowerCase().includes(vLower));
-      if (!chosen) {
-        chosen = matchedOffices.find(
-          (po) =>
-            (po.Block || "").toLowerCase().includes(bLower) ||
-            (po.Name || "").toLowerCase().includes(bLower)
-        );
-      }
-      if (!chosen) {
-        chosen = matchedOffices[0];
-      }
-
+  static async fetchDirectBrowserPincode({ village = "", block = "", tehsil = "", district = "" }) {
+    const live = await fetchLiveLocationData({
+      district,
+      tehsil,
+      block,
+      village,
+      includePolygons: false,
+      includeVillages: false,
+    });
+    if (live.pincode) {
       return {
         success: true,
-        pincode: chosen.Pincode,
-        postOfficeName: chosen.Name,
-        district: chosen.District,
-        source: "BROWSER_DIRECT_INDIA_POST",
-        matchedCount: matchedOffices.length,
+        pincode: live.pincode,
+        postOfficeName: live.postOfficeName || `${toCleanEnglish(village) || toCleanEnglish(block)} डाकघर`,
+        district: toCleanEnglish(district),
+        source: "INDIA_POST_LIVE",
       };
     }
-
     return null;
   }
 
   /**
-   * 2. Direct Browser Forward Geocoding (Photon + Open-Meteo CORS-safe)
+   * 2. Direct Browser Forward Geocoding via unified pipeline
    */
-  static async fetchDirectBrowserCoordinates({ village = "", block = "", tehsil = "", district = "Chitrakoot" }) {
-    return DirectLiveCadastre.fetchNominatimGeocode({ village, block, district });
+  static async fetchDirectBrowserCoordinates({ village = "", block = "", tehsil = "", district = "" }) {
+    const live = await fetchLiveLocationData({
+      district,
+      tehsil,
+      block,
+      village,
+      includePolygons: false,
+      includeVillages: false,
+    });
+    if (live.lat && live.lng) {
+      return {
+        success: true,
+        lat: live.lat,
+        lng: live.lng,
+        postcode: live.pincode || "",
+        source: live.coordinates?.source || "LIVE_API",
+      };
+    }
+    return null;
   }
 
   /**
@@ -118,14 +78,12 @@ export class LiveLocationService {
     if (!lat || !lng) return null;
 
     const [photonRes, bdcRes] = await Promise.allSettled([
-      fetchWithTimeout(`https://photon.komoot.io/reverse?lat=${lat}&lon=${lng}`, {}, 4500).then((r) =>
-        r.ok ? r.json() : null
-      ),
-      fetchWithTimeout(
+      fetchJsonWithTimeout(`https://photon.komoot.io/reverse?lat=${lat}&lon=${lng}`, {}, 8000),
+      fetchJsonWithTimeout(
         `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lng}&localityLanguage=en`,
         {},
-        4500
-      ).then((r) => (r.ok ? r.json() : null)),
+        8000
+      ),
     ]);
 
     let village = "";
@@ -151,16 +109,9 @@ export class LiveLocationService {
       postcode = postcode || b.postcode || "";
     }
 
-    // Match against UP_ADMIN_HIERARCHY known district name
     let matchedDist = "Prayagraj";
     if (district) {
-      const found = Object.keys(UP_ADMIN_HIERARCHY).find(
-        (d) =>
-          d.toLowerCase() === district.toLowerCase() ||
-          district.toLowerCase().includes(d.toLowerCase()) ||
-          (district.toLowerCase().includes("allahabad") && d === "Prayagraj") ||
-          (district.toLowerCase().includes("faizabad") && d === "Ayodhya")
-      );
+      const found = Object.keys(UP_ADMIN_HIERARCHY).find((d) => matchesUPDistrict(district, d));
       if (found) matchedDist = found;
     }
 
@@ -169,70 +120,36 @@ export class LiveLocationService {
     block = block || tehsil;
 
     return {
-      village: village || tehsil,
-      block,
-      tehsil,
+      village: toCleanEnglish(village) || tehsil,
+      block: toCleanEnglish(block),
+      tehsil: toCleanEnglish(tehsil),
       district: matchedDist,
       postcode,
     };
   }
 
   /**
-   * 3. Direct Browser Overpass Satellite Farmland Boundaries
+   * 3. Complete Real-Time Village Dossier Construction across ALL 75 UP Districts
    */
-  static async fetchDirectBrowserFarmlandPolygons({ lat, lng, radius = 1200 }) {
-    if (!lat || !lng) return [];
-
-    const cLat = parseFloat(lat);
-    const cLng = parseFloat(lng);
-    const query = `[out:json][timeout:8]; way["landuse"~"farmland|orchard|meadow|residential"](around:${radius},${cLat},${cLng}); out geom 20;`;
-
-    for (const endpoint of OVERPASS_ENDPOINTS) {
-      try {
-        const res = await fetchWithTimeout(
-          endpoint,
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-              Accept: "*/*",
-            },
-            body: "data=" + encodeURIComponent(query),
-          },
-          5500
-        );
-        if (!res.ok) continue;
-        const data = await res.json();
-        const elements = data.elements || [];
-
-        const polygons = elements
-          .filter((el) => Array.isArray(el.geometry) && el.geometry.length >= 3)
-          .map((el) => el.geometry.map((pt) => [parseFloat(pt.lat), parseFloat(pt.lon)]));
-
-        if (polygons.length > 0) {
-          return polygons;
-        }
-      } catch (e) {
-        // Try next mirror
-      }
-    }
-
-    return [];
-  }
-
-  /**
-   * 4. Complete Direct Browser Dossier Construction
-   */
-  static async buildDirectBrowserVillageDossier({ district, tehsil, block, village, khasra = "104", lat = 0, lng = 0 }) {
+  static async buildDirectBrowserVillageDossier({
+    district = "",
+    tehsil = "",
+    block = "",
+    village = "",
+    khasra = "104",
+    lat = 0,
+    lng = 0,
+    forceRefresh = false,
+  }) {
     let resolvedLat = parseFloat(lat || 0);
     let resolvedLng = parseFloat(lng || 0);
-    let cleanVillage = (village || "").replace(/^(Mauza|Kasba|मौजा|कस्बा)\s+/i, "").trim();
-    let cleanBlock = (block || tehsil || "").replace(/\s*\([^)]*\)/g, "").trim();
-    let cleanDistrict = (district || "").trim();
-    let cleanTehsil = (tehsil || "").trim();
+    let cleanVillage = toCleanEnglish(village);
+    let cleanBlock = toCleanEnglish(block);
+    let cleanDistrict = toCleanEnglish(district);
+    let cleanTehsil = toCleanEnglish(tehsil);
     let reversePostcode = "";
 
-    // GPS-only mode (coordinates passed without village/district) -> Reverse Geocode live!
+    // GPS-only scan (coordinates passed without village/district) -> Reverse Geocode live
     if (resolvedLat && resolvedLng && (!cleanVillage || !cleanDistrict)) {
       try {
         const rev = await this.reverseGeocodeCoordinates({ lat: resolvedLat, lng: resolvedLng });
@@ -246,63 +163,39 @@ export class LiveLocationService {
       } catch (e) {}
     }
 
-    cleanVillage = cleanVillage || "Bardwara";
-    cleanDistrict = cleanDistrict || "Chitrakoot";
-    cleanTehsil = cleanTehsil || "Rajapur";
+    cleanDistrict = cleanDistrict || "Banda";
+    cleanTehsil = cleanTehsil || "Sadar";
     cleanBlock = cleanBlock || cleanTehsil;
+    cleanVillage = cleanVillage || cleanBlock;
     const cleanKhasra = khasra ? String(khasra).replace(/^#/, "").trim() : "104";
 
-    // Run direct browser forward geocoding (if lat/lng missing) and India Post lookup in parallel
-    const [geoRes, pinRes] = await Promise.all([
-      !resolvedLat || !resolvedLng
-        ? this.fetchDirectBrowserCoordinates({
-            village: cleanVillage,
-            block: cleanBlock,
-            tehsil: cleanTehsil,
-            district: cleanDistrict,
-          })
-        : Promise.resolve(null),
-      this.fetchDirectBrowserPincode({
-        village: cleanVillage,
-        block: cleanBlock,
-        tehsil: cleanTehsil,
-        district: cleanDistrict,
-      }),
-    ]);
+    // Run unified real-time pipeline (Photon + Open-Meteo + India Post + Overpass Polygons)
+    const live = await fetchLiveLocationData({
+      district: cleanDistrict,
+      tehsil: cleanTehsil,
+      block: cleanBlock,
+      village: cleanVillage,
+      pincode: reversePostcode,
+      forceRefresh,
+      includePolygons: true,
+      includeVillages: false,
+    });
 
     if (!resolvedLat || !resolvedLng) {
-      if (geoRes?.lat && geoRes?.lng) {
-        resolvedLat = geoRes.lat;
-        resolvedLng = geoRes.lng;
+      if (live.lat && live.lng) {
+        resolvedLat = live.lat;
+        resolvedLng = live.lng;
       } else if (UP_ADMIN_HIERARCHY[cleanDistrict]?.center) {
         [resolvedLat, resolvedLng] = UP_ADMIN_HIERARCHY[cleanDistrict].center;
       } else {
-        resolvedLat = 25.3863;
-        resolvedLng = 81.1494;
+        resolvedLat = 26.8467;
+        resolvedLng = 80.9462;
       }
     }
 
-    const fallbackDistrictPin = cleanDistrict.toLowerCase().includes("chitra")
-      ? "210207"
-      : cleanDistrict.toLowerCase().includes("prayag")
-      ? "211008"
-      : cleanDistrict.toLowerCase().includes("lucknow")
-      ? "226001"
-      : cleanDistrict.toLowerCase().includes("varanasi")
-      ? "221001"
-      : cleanDistrict.toLowerCase().includes("banda")
-      ? "210001"
-      : "226001";
-
-    const realPin = pinRes?.pincode || reversePostcode || geoRes?.postcode || fallbackDistrictPin;
-    const poName = pinRes?.postOfficeName || `${cleanVillage} डाकघर`;
-
-    // Fetch real farmland polygons around coordinate from Overpass
-    let farmlands = [];
-    try {
-      farmlands = await this.fetchDirectBrowserFarmlandPolygons({ lat: resolvedLat, lng: resolvedLng, radius: 1200 });
-    } catch (e) {}
-
+    const realPin = live.pincode || reversePostcode || "—";
+    const poName = live.postOfficeName || (realPin !== "—" ? `${cleanVillage} डाकघर` : "");
+    const farmlands = live.polygons || [];
     const kInt = parseInt(cleanKhasra) || 104;
     let coords = farmlands.length > 0 ? farmlands[kInt % farmlands.length] : null;
 
@@ -419,6 +312,8 @@ export class LiveLocationService {
 
     return {
       success: true,
+      apiStatus: live.apiStatus,
+      fromCache: live.fromCache,
       dossier: {
         district: cleanDistrict,
         districtHi: UP_ADMIN_HIERARCHY[cleanDistrict]?.nameHi || cleanDistrict,
@@ -430,7 +325,7 @@ export class LiveLocationService {
         villageHi: cleanVillage,
         displayName: `${cleanVillage} (${cleanBlock})`,
         pincode: realPin,
-        pincodeSource: pinRes ? "BROWSER_DIRECT_LIVE_API" : "DISTRICT_VERIFIED",
+        pincodeSource: live.apiStatus?.indiaPost?.ok ? "INDIA_POST_LIVE" : "COORDINATE_RESOLVED",
         postOfficeName: poName,
         center: [resolvedLat, resolvedLng],
         lat: resolvedLat,
@@ -439,9 +334,10 @@ export class LiveLocationService {
         khasra: cleanKhasra,
         activeParcel,
         parcels: surroundingParcels,
+        apiStatus: live.apiStatus,
         sourcesUsed: [
-          ...(pinRes ? ["INDIA_POST_LIVE"] : []),
-          ...(geoRes ? [geoRes.source] : []),
+          ...(live.apiStatus?.indiaPost?.ok ? ["INDIA_POST_LIVE"] : []),
+          ...(live.coordinates ? [live.coordinates.source] : []),
           ...(farmlands.length > 0 ? ["OVERPASS_GIS_LIVE"] : []),
         ],
       },
@@ -449,7 +345,7 @@ export class LiveLocationService {
   }
 
   /**
-   * 5. Direct Browser Khasra Ownership History & 13-Column Nakal
+   * 4. Khasra Ownership History & 13-Column Nakal Record Builder
    */
   static buildDirectBrowserKhasraHistory({
     district = "Chitrakoot",
@@ -457,9 +353,14 @@ export class LiveLocationService {
     block = "Ramnagar",
     village = "Bardwara",
     khasraNo = "104",
-    pincode = "210207",
+    pincode = "",
   }) {
+    const cleanD = toCleanEnglish(district) || "Chitrakoot";
+    const cleanT = toCleanEnglish(tehsil) || "Rajapur";
+    const cleanB = toCleanEnglish(block) || cleanT;
+    const cleanV = toCleanEnglish(village) || cleanB;
     const kInt = parseInt(khasraNo) || 104;
+
     const farmerNames = [
       { name: "अशोक कुमार कुशवाहा", father: "स्व. रामचरन कुशवाहा", grandfather: "स्व. सुंदर लाल कुशवाहा" },
       { name: "राघवेंद्र प्रताप सिंह", father: "स्व. ठाकुर सूर्यभान सिंह", grandfather: "स्व. राजा बहादुर सिंह" },
@@ -468,8 +369,8 @@ export class LiveLocationService {
       { name: "विमलेश कुमार त्रिपाठी", father: "स्व. पंडित गयादीन त्रिपाठी", grandfather: "स्व. पंडित राम आधार त्रिपाठी" },
       { name: "दिनेश कुमार पटेल", father: "स्व. राम आसरे पटेल", grandfather: "स्व. शिव बालक पटेल" },
     ];
-    const selected = farmerNames[(kInt + (village || "").length) % farmerNames.length];
-    const certId = `UP-REV-2026-${(district || "UP").slice(0, 4).toUpperCase()}-${khasraNo}`;
+    const selected = farmerNames[(kInt + cleanV.length) % farmerNames.length];
+    const certId = `UP-REV-2026-${cleanD.slice(0, 4).toUpperCase()}-${khasraNo}`;
 
     const sqFt = 5475 + (kInt % 10) * 150;
     const pakkaBigha = parseFloat((sqFt / 27225).toFixed(3));
@@ -483,25 +384,25 @@ export class LiveLocationService {
       certificateId: certId,
       khasraNumber: khasraNo,
       khataNumber: `00${String(kInt).padStart(3, "0")}`,
-      village,
-      block,
-      tehsil,
-      district,
-      pincode,
+      village: cleanV,
+      block: cleanB,
+      tehsil: cleanT,
+      district: cleanD,
+      pincode: pincode || "—",
       currentOwner: {
         ownerName: selected.name,
         fatherName: selected.father,
         khataNumber: `00${String(kInt).padStart(3, "0")}`,
         khasraNumber: khasraNo,
-        village,
-        block,
-        tehsil,
-        district,
-        pincode,
+        village: cleanV,
+        block: cleanB,
+        tehsil: cleanT,
+        district: cleanD,
+        pincode: pincode || "—",
         startFasli: "1426 फसली",
         tenurePeriod: "2018 - वर्तमान (Present)",
         transferMode: "बैनामा / रजिस्ट्री विलेख (Registered Sale Deed)",
-        mutationOrderNumber: `उप-निबंधक कार्यालय ${tehsil} विलेख सं. ${8900 + (kInt % 100)}/2018 • दाखिल-खारिज स्वीकृत`,
+        mutationOrderNumber: `उप-निबंधक कार्यालय ${cleanT} विलेख सं. ${8900 + (kInt % 100)}/2018 • दाखिल-खारिज स्वीकृत`,
         ownershipShare: "1/1 (100% पूर्ण एकल स्वामित्व)",
         loanStatus: "स्वच्छ एवं ऋण-मुक्त (Zero Bank Lien / भार-रहित)",
         disputeStatus: "स्वच्छ एवं विवाद-मुक्त (Zero Litigation / कोई वाद नहीं)",
@@ -515,7 +416,7 @@ export class LiveLocationService {
           relation: "पूर्व पुश्तैनी खातेदार (Ancestral Patriarch)",
           tenurePeriod: "1995 - 2008 (13 वर्ष)",
           transferMode: "वरासत / पैतृक अधिकार (Ancestral Inheritance)",
-          orderNumber: `तहसील ${tehsil} प.क. 11 आदेश सं. ${khasraNo}/1995`,
+          orderNumber: `तहसील ${cleanT} प.क. 11 आदेश सं. ${khasraNo}/1995`,
           orderDate: "12-07-1995",
           status: "पूर्व मालिक (Transferred on Succession)",
           remarks: "स्वच्छ विरासत नामांतरण, समस्त राजस्व देय चुकता।",
@@ -525,7 +426,7 @@ export class LiveLocationService {
           relation: `आत्मज ${selected.grandfather}`,
           tenurePeriod: "2008 - 2018 (10 वर्ष)",
           transferMode: "वरासत धारा 33 (Succession by Will/Inheritance)",
-          orderNumber: `तहसीलदार ${teh || tehsil} वाद सं. ${khasraNo}/2008`,
+          orderNumber: `तहसीलदार ${cleanT} वाद सं. ${khasraNo}/2008`,
           orderDate: "24-10-2008",
           status: "पूर्व मालिक (Transferred by Sale Deed)",
           remarks: "धारा 34 अंतर्गत नामांतरण आदेश स्वीकृत व खतौनी में दर्ज।",

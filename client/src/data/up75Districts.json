@@ -617,7 +617,7 @@
     "zoom": 13,
     "baseCircleRate": 4200,
     "tehsils": {
-      "Sadar (Noida)": {
+      "Sadar": {
         "nameHi": "सदर (नोएडा)",
         "villages": [
           {
@@ -1376,7 +1376,7 @@
     "zoom": 13,
     "baseCircleRate": 1950,
     "tehsils": {
-      "Koil (Sadar)": {
+      "Koil": {
         "nameHi": "कोल (सदर)",
         "villages": [
           {
@@ -7964,8 +7964,8 @@
           }
         ]
       },
-      "Mughalsarai (Pt. Deen Dayal)": {
-        "nameHi": "Mughalsarai (Pt. Deen Dayal)",
+      "Mughalsarai": {
+        "nameHi": "मुगलसराय (पं. दीनदयाल उपाध्याय)",
         "villages": [
           {
             "code": "104001",

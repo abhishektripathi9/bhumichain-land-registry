@@ -40,7 +40,7 @@ export const UP_TEHSIL_BLOCKS_SPECIAL = {
       { id: "Pahari", nameEn: "Pahari", nameHi: "पहाड़ी", isHeadquarters: false, lat: 25.312, lng: 80.884 },
     ],
     Karwi: [
-      { id: "Chitrakoot (Karwi)", nameEn: "Chitrakoot (Karwi)", nameHi: "चित्रकूट (कर्वी)", isHeadquarters: true, lat: 25.215, lng: 80.898 },
+      { id: "Chitrakoot", nameEn: "Chitrakoot", nameHi: "चित्रकूट (कर्वी)", isHeadquarters: true, lat: 25.215, lng: 80.898 },
       { id: "Pahari", nameEn: "Pahari", nameHi: "पहाड़ी", isHeadquarters: false, lat: 25.312, lng: 80.884 },
     ],
     Mau: [
@@ -233,19 +233,31 @@ export function getBlocksForTehsil(district = "Banda", tehsil = "Baberu") {
       }
     }
 
-    // Fallback: Return all blocks of this district so the user has the complete options
-    return districtBlocks.map((b) => ({
-      id: b.id,
-      name: b.nameEn || b.id,
-      nameEn: b.nameEn || b.id,
-      nameHi: b.nameHi || b.nameEn || b.id,
-      displayName: `${b.nameHi || b.id} (${b.nameEn || b.id})`,
-      tehsil: tehsil || b.tehsil,
-      district,
-      isHeadquarters: Boolean(b.isHeadquarters),
-      lat: b.lat,
-      lng: b.lng,
-    }));
+    // Fallback: Deduplicate & return all blocks of this district so the user has complete clean options
+    const seenDistrictBlocks = new Set();
+    return districtBlocks
+      .map((b) => {
+        const cEn = (b.nameEn || b.id || "").replace(/\s*\([^)]*\)/g, "").trim();
+        const cHi = (b.nameHi || cEn).replace(/\s*\([^)]*\)/g, "").trim();
+        return {
+          id: cEn,
+          name: cEn,
+          nameEn: cEn,
+          nameHi: cHi || cEn,
+          displayName: cHi && cEn && cHi !== cEn ? `${cHi} (${cEn})` : cHi || cEn,
+          tehsil: tehsil || b.tehsil,
+          district,
+          isHeadquarters: Boolean(b.isHeadquarters),
+          lat: b.lat,
+          lng: b.lng,
+        };
+      })
+      .filter((b) => {
+        const norm = b.nameEn.toLowerCase();
+        if (!norm || seenDistrictBlocks.has(norm)) return false;
+        seenDistrictBlocks.add(norm);
+        return true;
+      });
   }
 
   // 3. Ultimate safeguard: Generate 3 realistic development blocks for this tehsil

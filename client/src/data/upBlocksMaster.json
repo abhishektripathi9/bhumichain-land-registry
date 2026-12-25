@@ -29,7 +29,7 @@
     {
       "id": "Chaka",
       "nameEn": "Chaka",
-      "nameHi": "चाका (नैनी)",
+      "nameHi": "चाका",
       "tehsil": "Karchhana",
       "district": "Prayagraj",
       "center": [
@@ -661,10 +661,10 @@
   ],
   "Gautam Buddha Nagar": [
     {
-      "id": "Sadar (Noida)",
-      "nameEn": "Sadar (Noida)",
-      "nameHi": "सदर (नोएडा)",
-      "tehsil": "Sadar (Noida)",
+      "id": "Sadar",
+      "nameEn": "Sadar",
+      "nameHi": "सदर",
+      "tehsil": "Sadar",
       "district": "Gautam Buddha Nagar",
       "center": [
         28.4905,
@@ -5306,10 +5306,10 @@
       "lng": 83.252
     },
     {
-      "id": "Mughalsarai (Pt. Deen Dayal)",
-      "nameEn": "Mughalsarai (Pt. Deen Dayal)",
-      "nameHi": "Mughalsarai (Pt. Deen Dayal)",
-      "tehsil": "Mughalsarai (Pt. Deen Dayal)",
+      "id": "Mughalsarai",
+      "nameEn": "Mughalsarai",
+      "nameHi": "मुगलसराय",
+      "tehsil": "Mughalsarai",
       "district": "Chandauli",
       "center": [
         25.216,
