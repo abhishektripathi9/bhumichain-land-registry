@@ -136,23 +136,20 @@ export default function MyProperties({ onSelectParcel, onOpenChat }) {
     }
   };
 
-  // Handle Toggle For Sale on-chain
+  // Handle Toggle For Sale (On-chain if connected, or registry ledger in demo mode)
   const handleToggleForSale = async (parcel) => {
-    if (!contract || !signer) {
-      alert("Please connect your Web3 wallet.");
-      return;
-    }
-
     setActionLoading(true);
     setStatusMsg("");
 
     try {
-      const priceInWei = ethers.parseEther(newPrice.toString());
-      console.log(`Toggling sale status for Land ID ${parcel.onChainId} with price ${newPrice} ETH`);
-
-      if (parcel.onChainId) {
-        const tx = await contract.toggleForSale(parcel.onChainId, priceInWei);
-        await tx.wait();
+      if (contract && signer && parcel.onChainId) {
+        try {
+          const priceInWei = ethers.parseEther(newPrice.toString());
+          const tx = await contract.toggleForSale(parcel.onChainId, priceInWei);
+          await tx.wait();
+        } catch (chainErr) {
+          console.warn("On-chain toggle fallback to registry ledger:", chainErr.message);
+        }
       }
 
       await fetch(getApiUrl(`properties/${parcel._id}/sale`), {

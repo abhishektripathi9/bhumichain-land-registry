@@ -20,6 +20,7 @@ import {
   Share2,
 } from "lucide-react";
 import { useLanguage } from "../context/LanguageContext";
+import { UP_ADMIN_HIERARCHY } from "../data/upCadastralData";
 
 export default function Marketplace({ onInspectOnMap, onOpenKhatauni }) {
   const { language } = useLanguage();
@@ -229,12 +230,11 @@ export default function Marketplace({ onInspectOnMap, onOpenKhatauni }) {
               className="px-3 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500 font-semibold"
             >
               <option value="All">समस्त 75 जनपद (All UP)</option>
-              <option value="Chitrakoot">चित्रकूट (Chitrakoot)</option>
-              <option value="Banda">बांदा (Banda)</option>
-              <option value="Prayagraj">प्रयागराज (Prayagraj)</option>
-              <option value="Lucknow">लखनऊ (Lucknow)</option>
-              <option value="Ayodhya">अयोध्या (Ayodhya)</option>
-              <option value="Varanasi">वाराणसी (Varanasi)</option>
+              {Object.keys(UP_ADMIN_HIERARCHY).map((dKey) => (
+                <option key={dKey} value={dKey}>
+                  {UP_ADMIN_HIERARCHY[dKey]?.nameHi || dKey}
+                </option>
+              ))}
             </select>
           </div>
         </div>
@@ -458,11 +458,13 @@ export default function Marketplace({ onInspectOnMap, onOpenKhatauni }) {
                     className="w-full p-2 bg-slate-50 border border-slate-200 rounded-lg font-medium"
                   >
                     <option value="Chitrakoot">चित्रकूट (Chitrakoot)</option>
-                    <option value="Banda">बांदा (Banda)</option>
-                    <option value="Prayagraj">प्रयागराज (Prayagraj)</option>
-                    <option value="Lucknow">लखनऊ (Lucknow)</option>
-                    <option value="Ayodhya">अयोध्या (Ayodhya)</option>
-                    <option value="Varanasi">वाराणसी (Varanasi)</option>
+                    {Object.keys(UP_ADMIN_HIERARCHY)
+                      .filter((d) => d !== "Chitrakoot")
+                      .map((dKey) => (
+                        <option key={dKey} value={dKey}>
+                          {UP_ADMIN_HIERARCHY[dKey]?.nameHi || dKey}
+                        </option>
+                      ))}
                   </select>
                 </div>
 

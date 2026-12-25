@@ -21,7 +21,7 @@ export default class ErrorBoundary extends React.Component {
   };
 
   handleGoPublic = () => {
-    window.location.href = "/";
+    window.location.href = window.location.pathname;
   };
 
   render() {

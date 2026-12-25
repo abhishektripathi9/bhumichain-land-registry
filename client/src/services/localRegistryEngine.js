@@ -702,11 +702,15 @@ export class LocalRegistryEngine {
       const newDeal = {
         escrowId: `ESC-2026-${Math.floor(1000 + Math.random() * 9000)}`,
         landId: body.landId || "104",
+        onChainId: body.landId || "104",
         buyerName: body.buyerName || "Verified Citizen Buyer",
         buyerWallet: body.buyerWallet || "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+        sellerWallet: body.sellerWallet || "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
+        amount: body.amount || "0.15",
         earnestPercent: body.earnestPercent || 10,
         txHash: body.txHash || `0x${Date.now().toString(16)}escrow`,
         status: "ESCROW_LOCKED",
+        escrowStatus: "ESCROW_LOCKED",
         createdAt: new Date().toISOString(),
       };
       setStorageItem(INIT_ESCROWS_KEY, [newDeal, ...escrows]);

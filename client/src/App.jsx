@@ -10,6 +10,7 @@ import RegistrarConsole from "./pages/RegistrarConsole";
 import ChatModal from "./components/ChatModal";
 import ErrorBoundary from "./components/ErrorBoundary";
 import Footer from "./components/Footer";
+import KhatauniModal from "./components/KhatauniModal";
 import { useLanguage } from "./context/LanguageContext";
 import { Shield, Lock } from "lucide-react";
 
@@ -58,6 +59,7 @@ export default function App() {
   };
 
   const [externalInspectParcel, setExternalInspectParcel] = useState(null);
+  const [khatauniParcel, setKhatauniParcel] = useState(null);
 
   const handleScanGPSClick = () => {
     setActiveTab("map");
@@ -109,9 +111,7 @@ export default function App() {
           <div className="flex-1 overflow-y-auto">
             <Marketplace
               onInspectOnMap={handleInspectOnMap}
-              onOpenKhatauni={(parcel) => {
-                setActiveTab("map");
-              }}
+              onOpenKhatauni={(parcel) => setKhatauniParcel(parcel)}
             />
           </div>
         )}
@@ -129,7 +129,7 @@ export default function App() {
         {activeTab === "my-properties" && (
           <div className="flex-1 overflow-y-auto">
             <MyProperties
-              onSelectParcel={() => setActiveTab("map")}
+              onSelectParcel={handleInspectOnMap}
               onOpenChat={(parcel) => setChatParcel(parcel)}
             />
           </div>
@@ -146,6 +146,16 @@ export default function App() {
           <ChatModal
             parcel={chatParcel}
             onClose={() => setChatParcel(null)}
+          />
+        )}
+
+        {/* 13-Column Khatauni Nakal Modal triggered from Marketplace */}
+        {khatauniParcel && (
+          <KhatauniModal
+            isOpen={Boolean(khatauniParcel)}
+            onClose={() => setKhatauniParcel(null)}
+            parcel={khatauniParcel}
+            language={language}
           />
         )}
       </main>
