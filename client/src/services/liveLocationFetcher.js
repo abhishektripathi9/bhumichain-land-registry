@@ -105,6 +105,7 @@ export function cleanVillageName(raw = "") {
   return String(raw)
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
+    .replace(/\([^)]*\)/g, " ")
     .replace(/\s+(B\.O|S\.O|H\.O|SO|BO|HO|Branch Post Office|Sub Post Office|Head Post Office)$/i, "")
     .replace(/^(Mauza|Kasba|Gram|मौजा|कस्बा|ग्राम)\s+/i, "")
     .replace(/\s+/g, " ")
@@ -191,6 +192,7 @@ async function queryPhoton({ district, tehsil, block, village }) {
   if (district) queries.push(`${district}, Uttar Pradesh, India`);
 
   let bestCoord = null;
+  let bestScore = -999;
   let coarseDistrictCoord = null;
   const discoveredSettlements = [];
   const seenNames = new Set();
@@ -200,8 +202,13 @@ async function queryPhoton({ district, tehsil, block, village }) {
 
   const targetPlaceLower = (village || block || tehsil || "").toLowerCase().trim();
   const isSettlementType = (p) =>
+    p.osm_key === "place" ||
     ["village", "hamlet", "town", "suburb", "locality", "city", "neighbourhood", "quarter"].includes(
       String(p.osm_value || p.type || "").toLowerCase()
+    );
+  const isNonSettlementPOI = (p) =>
+    ["railway", "highway", "amenity", "building", "shop", "tourism", "aeroway", "leisure", "landuse"].includes(
+      String(p.osm_key || "").toLowerCase()
     );
 
   for (const q of queries) {
@@ -219,52 +226,72 @@ async function queryPhoton({ district, tehsil, block, village }) {
         return (!cc || cc === "IN") && (!st || st.includes("uttar pradesh"));
       });
 
-      const candidates = upFeatures.length > 0 ? upFeatures : features;
-      for (const f of candidates) {
+      for (const f of upFeatures) {
         const [lon, lat] = f.geometry?.coordinates || [];
         const p = f.properties || {};
         if (!Number.isFinite(Number(lat)) || !Number.isFinite(Number(lon))) continue;
 
-        const featDist = p.county || p.state_district || p.city || "";
+        const featCounty = p.county || p.state_district || p.city || "";
+        const featCountyClean = cleanQueryText(featCounty).toLowerCase();
         const nameLower = cleanVillageName(p.name || "").toLowerCase();
         const cityLower = cleanVillageName(p.city || "").toLowerCase();
-        const distMatches = !district || !featDist || matchesUPDistrict(featDist, district);
-        const matchesRequestedPlace =
-          Boolean(targetPlaceLower) &&
-          (nameLower === targetPlaceLower ||
-            cityLower === targetPlaceLower ||
-            nameLower.includes(targetPlaceLower));
-        const isUPVerified = (p.state || "").toLowerCase().includes("uttar pradesh");
+        const areaMatches =
+          !featCountyClean ||
+          matchesUPDistrict(featCounty, district) ||
+          (tehsil && featCountyClean === cleanQueryText(tehsil).toLowerCase()) ||
+          (block && featCountyClean === cleanQueryText(block).toLowerCase());
+        if (featCountyClean && !areaMatches) continue;
 
-        const settlementName = isSettlementType(p)
+        const exactNameMatch = Boolean(targetPlaceLower) && nameLower === targetPlaceLower;
+        const prefixNameMatch =
+          Boolean(targetPlaceLower) &&
+          (nameLower.startsWith(targetPlaceLower) || cityLower === targetPlaceLower);
+        const isSettlement = isSettlementType(p);
+        const isPOI = isNonSettlementPOI(p);
+        const isUPVerified = (p.state || "").toLowerCase().includes("uttar pradesh");
+        if (!isUPVerified && !featCountyClean) continue;
+
+        let score = 0;
+        if (isSettlement) score += 100;
+        if (isPOI) score -= 80;
+        if (exactNameMatch) score += 80;
+        else if (prefixNameMatch) score += 35;
+        if (areaMatches && featCountyClean) score += 40;
+        if (String(p.osm_value || p.type) === "administrative") score += 20;
+
+        const settlementName = isSettlement
           ? cleanVillageName(p.name || p.city || p.district || "")
-          : cleanVillageName(p.city || p.district || p.name || "");
+          : cleanVillageName(p.city || p.district || "");
+        const isCoarse =
+          !isSettlement ||
+          isPOI ||
+          (!exactNameMatch && !prefixNameMatch) ||
+          String(p.osm_value || p.type) === "administrative";
 
         const coordEntry = {
           lat: parseFloat(lat),
           lng: parseFloat(lon),
           postcode: p.postcode || "",
-          name: settlementName || cleanVillageName(p.name || ""),
+          name: settlementName || cleanVillageName(p.city || p.county || p.name || ""),
           city: p.city || "",
           county: p.county || p.state_district || "",
           state: p.state || "Uttar Pradesh",
-          displayName: [p.name, p.city || p.county, p.state].filter(Boolean).join(", "),
-          isCoarseDistrict: !matchesRequestedPlace && String(p.osm_value || p.type) === "administrative",
+          displayName: [settlementName || p.name, p.city || p.county, p.state].filter(Boolean).join(", "),
+          isCoarseDistrict: isCoarse,
           query: q,
           source: "PHOTON_KOMOOT_LIVE",
         };
 
-        if ((distMatches || (isUPVerified && matchesRequestedPlace)) && isSettlementType(p) && matchesRequestedPlace && !bestCoord) {
+        if (isSettlement && (exactNameMatch || prefixNameMatch) && score > bestScore) {
+          bestScore = score;
           bestCoord = coordEntry;
-        } else if ((distMatches || (isUPVerified && matchesRequestedPlace)) && matchesRequestedPlace && !bestCoord) {
-          bestCoord = coordEntry;
-        } else if (distMatches && !coarseDistrictCoord) {
+        } else if (!coarseDistrictCoord && !isPOI) {
           coarseDistrictCoord = coordEntry;
         }
 
         const placeName = cleanVillageName(p.name || "");
         const norm = placeName.toLowerCase();
-        if (placeName && isSettlementType(p) && (distMatches || isUPVerified) && !seenNames.has(norm)) {
+        if (placeName && isSettlement && !isPOI && (areaMatches || isUPVerified) && !seenNames.has(norm)) {
           seenNames.add(norm);
           discoveredSettlements.push({
             code: String(p.osm_id || `PH${discoveredSettlements.length + 1}`),
@@ -281,7 +308,7 @@ async function queryPhoton({ district, tehsil, block, village }) {
         }
       }
 
-      if (bestCoord && !bestCoord.isCoarseDistrict) break;
+      if (bestCoord && !bestCoord.isCoarseDistrict && bestScore >= 180) break;
     } catch (err) {
       lastError = err.message;
       lastHttpStatus = err.name === "AbortError" ? "504 Timeout" : (err.httpStatus || err.message);

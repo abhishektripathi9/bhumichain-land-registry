@@ -153,11 +153,15 @@ export default function MapExplorer({
   const [remoteVillages, setRemoteVillages] = useState([]);
   const [loadingVillages, setLoadingVillages] = useState(false);
 
-  // Deduplicated local villages for selected tehsil (never shadows live results)
+  // Deduplicated local villages for selected tehsil/block (never shadows live results from other blocks)
   const seenLocalV = new Set();
   const dedupedLocalVillages = [];
   if (selectedBlock && tehsilData?.villages) {
+    const selBlkClean = toCleanEnglish(selectedBlock).toLowerCase();
     Object.keys(tehsilData.villages).forEach((vKey) => {
+      const vObj = tehsilData.villages[vKey];
+      const vBlkClean = vObj?.block ? toCleanEnglish(vObj.block).toLowerCase() : "";
+      if (vBlkClean && selBlkClean && vBlkClean !== selBlkClean) return;
       const c = toCleanEnglish(vKey);
       if (c && !seenLocalV.has(c.toLowerCase())) {
         seenLocalV.add(c.toLowerCase());
@@ -313,9 +317,9 @@ export default function MapExplorer({
       code: vInfo?.code || "162100",
       nameEn: cleanName,
       nameHi: (vInfo?.nameHi || cleanName).replace(/\s*\([^)]*\)/g, "").trim() || cleanName,
-      center: vInfo?.center || districtData?.center,
-      lat: vInfo?.center?.[0] || districtData?.center?.[0],
-      lng: vInfo?.center?.[1] || districtData?.center?.[1],
+      center: vInfo?.center || null,
+      lat: vInfo?.center?.[0] || "",
+      lng: vInfo?.center?.[1] || "",
       zoom: vInfo?.zoom || 16.8,
       source: "UP_CADASTRE",
     });
@@ -326,14 +330,16 @@ export default function MapExplorer({
     const dedupeKey = cleanName.toLowerCase();
     if (!dedupeKey) return;
     const existing = combinedVillagesMap.get(dedupeKey);
+    const rvLat = Number.isFinite(Number(rv.lat)) && Number(rv.lat) !== 0 ? rv.lat : (rv.center?.[0] || existing?.lat || "");
+    const rvLng = Number.isFinite(Number(rv.lng)) && Number(rv.lng) !== 0 ? rv.lng : (rv.center?.[1] || existing?.lng || "");
     if (!existing || rv.lat || rv.pincode) {
       combinedVillagesMap.set(dedupeKey, {
         code: String(rv.code || rv.lgdCode || existing?.code || "162100"),
         nameEn: cleanName,
         nameHi: (rv.nameHi || existing?.nameHi || cleanName).replace(/\s*\([^)]*\)/g, "").trim() || cleanName,
-        center: (rv.lat && rv.lng) ? [rv.lat, rv.lng] : (rv.center || existing?.center || districtData?.center),
-        lat: rv.lat || rv.center?.[0] || existing?.lat || districtData?.center?.[0],
-        lng: rv.lng || rv.center?.[1] || existing?.lng || districtData?.center?.[1],
+        center: rvLat && rvLng ? [rvLat, rvLng] : existing?.center || null,
+        lat: rvLat,
+        lng: rvLng,
         pincode: rv.pincode || existing?.pincode || resolvedPincode || "",
         block: toCleanEnglish(rv.block || selectedBlock || existing?.block || ""),
         source: rv.source || existing?.source || "LIVE_API",
