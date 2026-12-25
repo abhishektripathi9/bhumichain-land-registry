@@ -12,11 +12,12 @@
  */
 
 const MEMORY_CACHE = new Map();
-const SESSION_CACHE_PREFIX = "bhumichain_live_loc_v3:";
 const DEFAULT_TIMEOUT_MS = 9000;
+const OVERPASS_TIMEOUT_MS = 12000;
 
 const OVERPASS_MIRRORS = [
   "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+  "https://overpass-api.de/api/interpreter",
   "https://overpass.kumi.systems/api/interpreter",
 ];
 
@@ -119,14 +120,25 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = DEFAULT_TIMEO
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(url, { ...options, signal: controller.signal });
+    const httpStatus = `${res.status}${res.statusText ? ` ${res.statusText}` : res.status === 200 ? " OK" : ""}`.trim();
     if (!res.ok) {
-      const err = new Error(`HTTP ${res.status}`);
+      const err = new Error(`HTTP ${httpStatus}`);
       err.status = res.status;
+      err.httpStatus = httpStatus;
       throw err;
     }
-    return await res.json();
+    const data = await res.json();
+    return { data, statusCode: res.status, httpStatus };
   } finally {
     clearTimeout(timer);
+  }
+}
+
+function logLiveApi(apiName, status, payload) {
+  try {
+    console.log("[LIVE API]", apiName, status, payload);
+  } catch (err) {
+    // Ignore console restrictions in headless/restricted environments
   }
 }
 
@@ -141,26 +153,20 @@ function getCacheKey({ district = "", tehsil = "", block = "", village = "", pin
 }
 
 function readCache(key) {
-  if (MEMORY_CACHE.has(key)) return MEMORY_CACHE.get(key);
-  if (typeof window !== "undefined" && window.sessionStorage) {
-    try {
-      const raw = sessionStorage.getItem(SESSION_CACHE_PREFIX + key);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        MEMORY_CACHE.set(key, parsed);
-        return parsed;
-      }
-    } catch (e) {}
-  }
+  if (!MEMORY_CACHE.has(key)) return null;
+  const cached = MEMORY_CACHE.get(key);
+  const geoOk = Boolean(cached?.apiStatus?.photon?.ok || cached?.apiStatus?.openMeteo?.ok);
+  const postalOk = Boolean(cached?.apiStatus?.indiaPost?.ok);
+  // Only serve in-session memory cache when live geo AND live postal both succeeded earlier
+  if (geoOk && postalOk) return cached;
   return null;
 }
 
 function writeCache(key, data) {
-  MEMORY_CACHE.set(key, data);
-  if (typeof window !== "undefined" && window.sessionStorage) {
-    try {
-      sessionStorage.setItem(SESSION_CACHE_PREFIX + key, JSON.stringify(data));
-    } catch (e) {}
+  const geoOk = Boolean(data?.apiStatus?.photon?.ok || data?.apiStatus?.openMeteo?.ok);
+  const postalOk = Boolean(data?.apiStatus?.indiaPost?.ok);
+  if (geoOk && postalOk) {
+    MEMORY_CACHE.set(key, data);
   }
 }
 
@@ -185,6 +191,7 @@ async function queryPhoton({ district, tehsil, block, village }) {
   const discoveredSettlements = [];
   const seenNames = new Set();
   let lastError = null;
+  let lastHttpStatus = "pending";
   let timedOut = false;
 
   const targetPlaceLower = (village || block || tehsil || "").toLowerCase().trim();
@@ -196,8 +203,10 @@ async function queryPhoton({ district, tehsil, block, village }) {
   for (const q of queries) {
     try {
       const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=5`;
-      const data = await fetchJsonWithTimeout(url, {}, 8500);
+      const { data, httpStatus } = await fetchJsonWithTimeout(url, {}, 8500);
+      lastHttpStatus = httpStatus;
       const features = Array.isArray(data?.features) ? data.features : [];
+      logLiveApi("Photon", httpStatus, { query: q, count: features.length, sample: features[0]?.properties?.name || null });
 
       const upFeatures = features.filter((f) => {
         const p = f.properties || {};
@@ -271,7 +280,9 @@ async function queryPhoton({ district, tehsil, block, village }) {
       if (bestCoord && !bestCoord.isCoarseDistrict) break;
     } catch (err) {
       lastError = err.message;
+      lastHttpStatus = err.name === "AbortError" ? "504 Timeout" : (err.httpStatus || err.message);
       if (err.name === "AbortError") timedOut = true;
+      logLiveApi("Photon", lastHttpStatus, { query: q, error: err.message });
     }
   }
 
@@ -280,6 +291,7 @@ async function queryPhoton({ district, tehsil, block, village }) {
     ok: Boolean(chosen),
     coord: chosen,
     settlements: discoveredSettlements,
+    httpStatus: lastHttpStatus,
     error: lastError,
     timedOut,
   };
@@ -291,6 +303,7 @@ async function queryPhoton({ district, tehsil, block, village }) {
 async function queryOpenMeteo({ district, tehsil, block, village }) {
   const candidates = [village, block, tehsil, district].filter(Boolean);
   let lastError = null;
+  let lastHttpStatus = "standby";
   let timedOut = false;
 
   for (const name of candidates) {
@@ -298,12 +311,14 @@ async function queryOpenMeteo({ district, tehsil, block, village }) {
       const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(
         name
       )}&count=10&countryCode=IN&language=en&format=json`;
-      const data = await fetchJsonWithTimeout(url, {}, 8500);
+      const { data, httpStatus } = await fetchJsonWithTimeout(url, {}, 8500);
+      lastHttpStatus = httpStatus;
       const results = (data?.results || []).filter(
         (r) =>
           (!r.country_code || r.country_code === "IN") &&
           (r.admin1 || "").toLowerCase().includes("uttar pradesh")
       );
+      logLiveApi("Open-Meteo", httpStatus, { query: name, count: results.length, sample: results[0]?.name || null });
       const isDistrictQuery = district && name.toLowerCase() === district.toLowerCase();
       const matched =
         results.find((r) => matchesUPDistrict(r.admin2 || r.name || "", district)) ||
@@ -312,6 +327,7 @@ async function queryOpenMeteo({ district, tehsil, block, village }) {
       if (matched) {
         return {
           ok: true,
+          httpStatus,
           coord: {
             lat: parseFloat(matched.latitude),
             lng: parseFloat(matched.longitude),
@@ -333,11 +349,13 @@ async function queryOpenMeteo({ district, tehsil, block, village }) {
       }
     } catch (err) {
       lastError = err.message;
+      lastHttpStatus = err.name === "AbortError" ? "504 Timeout" : (err.httpStatus || err.message);
       if (err.name === "AbortError") timedOut = true;
+      logLiveApi("Open-Meteo", lastHttpStatus, { query: name, error: err.message });
     }
   }
 
-  return { ok: false, coord: null, error: lastError, timedOut };
+  return { ok: false, coord: null, httpStatus: lastHttpStatus, error: lastError, timedOut };
 }
 
 /**
@@ -367,6 +385,7 @@ async function queryIndiaPost({ district, tehsil, block, village, pincode }) {
   let primaryPostOffice = "";
   let primaryPostOfficeMeta = null;
   let lastError = null;
+  let lastHttpStatus = "pending";
   let timedOut = false;
 
   const targetPlaceLower = (village || block || tehsil || "").toLowerCase().trim();
@@ -452,14 +471,19 @@ async function queryIndiaPost({ district, tehsil, block, village, pincode }) {
   for (const target of targets) {
     try {
       const url = `https://api.postalpincode.in/postoffice/${encodeURIComponent(target)}`;
-      const data = await fetchJsonWithTimeout(url, {}, 8500);
+      const { data, httpStatus } = await fetchJsonWithTimeout(url, {}, 8500);
+      lastHttpStatus = httpStatus;
+      const countRaw = Array.isArray(data) && Array.isArray(data[0]?.PostOffice) ? data[0].PostOffice.length : 0;
+      logLiveApi("India Post", httpStatus, { query: target, totalReturned: countRaw, status: data?.[0]?.Status || "Empty" });
       if (Array.isArray(data) && data[0]?.Status === "Success" && Array.isArray(data[0].PostOffice)) {
         ingestOffices(data[0].PostOffice, "INDIA_POST_OFFICE_LIVE");
         if (villages.length > 0 && detectedPincode) break;
       }
     } catch (err) {
       lastError = err.message;
+      lastHttpStatus = err.name === "AbortError" ? "504 Timeout" : (err.httpStatus || err.message);
       if (err.name === "AbortError") timedOut = true;
+      logLiveApi("India Post", lastHttpStatus, { query: target, error: err.message });
     }
   }
 
@@ -467,13 +491,20 @@ async function queryIndiaPost({ district, tehsil, block, village, pincode }) {
   if (detectedPincode && /^\d{6}$/.test(detectedPincode)) {
     try {
       const pUrl = `https://api.postalpincode.in/pincode/${detectedPincode}`;
-      const pData = await fetchJsonWithTimeout(pUrl, {}, 8500);
+      const { data: pData, httpStatus } = await fetchJsonWithTimeout(pUrl, {}, 8500);
+      lastHttpStatus = httpStatus;
+      const countRaw = Array.isArray(pData) && Array.isArray(pData[0]?.PostOffice) ? pData[0].PostOffice.length : 0;
+      logLiveApi("India Post PIN", httpStatus, { pincode: detectedPincode, totalReturned: countRaw });
       if (Array.isArray(pData) && pData[0]?.Status === "Success" && Array.isArray(pData[0].PostOffice)) {
         ingestOffices(pData[0].PostOffice, "INDIA_POST_PINCODE_ZONE");
       }
     } catch (err) {
       lastError = lastError || err.message;
       if (err.name === "AbortError") timedOut = true;
+      logLiveApi("India Post PIN", err.name === "AbortError" ? "504 Timeout" : (err.httpStatus || err.message), {
+        pincode: detectedPincode,
+        error: err.message,
+      });
     }
   }
 
@@ -485,6 +516,7 @@ async function queryIndiaPost({ district, tehsil, block, village, pincode }) {
     postOffices: postOffices.slice(0, 12),
     villages,
     blocks: Array.from(blocksDiscovered.values()),
+    httpStatus: lastHttpStatus,
     error: lastError,
     timedOut,
   };
@@ -504,39 +536,44 @@ async function queryOverpass({ lat, lng, fetchVillages = true, fetchPolygons = t
   const polygons = [];
   const namedElements = [];
   let lastError = null;
+  let lastHttpStatus = "pending";
+  let lastMirror = "";
   let timedOut = false;
 
   const queries = [];
   if (fetchVillages && fetchPolygons) {
     queries.push(
-      `[out:json][timeout:8]; (node["place"~"village|hamlet|town|suburb|locality"](around:14000,${cLat},${cLng}); way["landuse"~"farmland|orchard|meadow|residential"](around:1800,${cLat},${cLng});); out body geom 45;`
+      `[out:json][timeout:10]; (node["place"~"village|hamlet|town|suburb|locality"](around:14000,${cLat},${cLng}); way["landuse"~"farmland|orchard|meadow|residential"](around:1800,${cLat},${cLng});); out body geom 45;`
     );
   } else if (fetchVillages) {
     queries.push(
-      `[out:json][timeout:8]; node["place"~"village|hamlet|town|suburb|locality"](around:15000,${cLat},${cLng}); out body 40;`
+      `[out:json][timeout:10]; node["place"~"village|hamlet|town|suburb|locality"](around:15000,${cLat},${cLng}); out body 40;`
     );
   } else if (fetchPolygons) {
     queries.push(
-      `[out:json][timeout:8]; (node["place"~"village|hamlet|town|suburb|locality"](around:4000,${cLat},${cLng}); way["landuse"~"farmland|orchard|meadow|residential"](around:1800,${cLat},${cLng});); out geom 30;`
+      `[out:json][timeout:10]; (node["place"~"village|hamlet|town|suburb|locality"](around:4000,${cLat},${cLng}); way["landuse"~"farmland|orchard|meadow|residential"](around:1800,${cLat},${cLng});); out geom 30;`
     );
   }
 
   for (const ep of OVERPASS_MIRRORS) {
+    lastMirror = ep;
     try {
-      const data = await fetchJsonWithTimeout(
+      const { data, httpStatus } = await fetchJsonWithTimeout(
         ep,
         {
           method: "POST",
           headers: {
             "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-            Accept: "*/*",
+            Accept: "application/json, text/plain, */*",
           },
           body: "data=" + encodeURIComponent(queries[0]),
         },
-        9000
+        OVERPASS_TIMEOUT_MS
       );
+      lastHttpStatus = httpStatus;
 
       const elements = Array.isArray(data?.elements) ? data.elements : [];
+      logLiveApi("Overpass", httpStatus, { mirror: ep, lat: cLat, lng: cLng, elements: elements.length });
       for (const el of elements) {
         if (el.type === "node" && el.tags && (el.tags.name || el.tags["name:en"] || el.tags["name:hi"])) {
           const nameEn = cleanVillageName(el.tags["name:en"] || el.tags.name || "");
@@ -580,13 +617,16 @@ async function queryOverpass({ lat, lng, fetchVillages = true, fetchPolygons = t
           polygons,
           elements: namedElements.slice(0, 20),
           mirror: ep,
+          httpStatus,
           error: null,
           timedOut: false,
         };
       }
     } catch (err) {
       lastError = err.message;
+      lastHttpStatus = err.name === "AbortError" ? "504 Timeout" : (err.httpStatus || err.message);
       if (err.name === "AbortError") timedOut = true;
+      logLiveApi("Overpass", lastHttpStatus, { mirror: ep, error: err.message });
     }
   }
 
@@ -595,6 +635,8 @@ async function queryOverpass({ lat, lng, fetchVillages = true, fetchPolygons = t
     villages,
     polygons,
     elements: namedElements.slice(0, 20),
+    mirror: lastMirror,
+    httpStatus: lastHttpStatus,
     error: lastError,
     timedOut,
   };
@@ -657,7 +699,7 @@ export async function fetchLiveNamesAndGIS({
   ]);
 
   // Stage 2: Open-Meteo Geocoding Fallback (when Photon misses OR returned only coarse district center)
-  let meteoRes = { ok: false, coord: null, error: null, timedOut: false };
+  let meteoRes = { ok: false, coord: null, httpStatus: "standby", error: null, timedOut: false };
   let resolvedCoord = photonRes.coord;
   if (!resolvedCoord || resolvedCoord.isCoarseDistrict) {
     meteoRes = await queryOpenMeteo({
@@ -675,7 +717,7 @@ export async function fetchLiveNamesAndGIS({
   const lng = resolvedCoord?.lng || null;
 
   // Stage 3: OSM Overpass Live GIS (villages around block/tehsil + real farmland polygons + element names)
-  let overpassRes = { ok: false, villages: [], polygons: [], elements: [], error: null, timedOut: false };
+  let overpassRes = { ok: false, villages: [], polygons: [], elements: [], mirror: "", httpStatus: "standby", error: null, timedOut: false };
   if (lat && lng && (includeVillages || includePolygons)) {
     overpassRes = await queryOverpass({
       lat,
@@ -757,8 +799,10 @@ export async function fetchLiveNamesAndGIS({
     overpassRes.error ? `Overpass GIS: ${overpassRes.error}` : null,
   ].filter(Boolean);
 
+  const fetchedAt = new Date().toISOString();
   const result = {
     success: Boolean(lat || mergedVillages.length > 0 || resolvedPincode),
+    fetchedAt,
     query: {
       district: cleanDistrict,
       tehsil: cleanTehsil,
@@ -783,10 +827,12 @@ export async function fetchLiveNamesAndGIS({
     latencyMs: Date.now() - t0,
     fromCache: false,
     apiStatus: {
-      photon: { ok: photonRes.ok, timedOut: photonRes.timedOut, error: photonRes.error, count: photonRes.settlements.length },
-      openMeteo: { ok: meteoRes.ok, timedOut: meteoRes.timedOut, error: meteoRes.error, usedFallback: Boolean(meteoRes.coord) },
-      indiaPost: { ok: indiaPostRes.ok, timedOut: indiaPostRes.timedOut, error: indiaPostRes.error, count: indiaPostRes.villages.length, pincode: indiaPostRes.pincode, postOfficeName: indiaPostRes.postOfficeName },
-      overpass: { ok: overpassRes.ok, timedOut: overpassRes.timedOut, error: overpassRes.error, villageCount: overpassRes.villages.length, polygonCount: overpassRes.polygons.length, elementCount: (overpassRes.elements || []).length },
+      fetchedAt,
+      latencyMs: Date.now() - t0,
+      photon: { ok: photonRes.ok, timedOut: photonRes.timedOut, httpStatus: photonRes.httpStatus, error: photonRes.error, count: photonRes.settlements.length },
+      openMeteo: { ok: meteoRes.ok, timedOut: meteoRes.timedOut, httpStatus: meteoRes.httpStatus, error: meteoRes.error, usedFallback: Boolean(meteoRes.coord) },
+      indiaPost: { ok: indiaPostRes.ok, timedOut: indiaPostRes.timedOut, httpStatus: indiaPostRes.httpStatus, error: indiaPostRes.error, count: indiaPostRes.villages.length, pincode: indiaPostRes.pincode, postOfficeName: indiaPostRes.postOfficeName },
+      overpass: { ok: overpassRes.ok, timedOut: overpassRes.timedOut, httpStatus: overpassRes.httpStatus, mirror: overpassRes.mirror, error: overpassRes.error, villageCount: overpassRes.villages.length, polygonCount: overpassRes.polygons.length, elementCount: (overpassRes.elements || []).length },
       anyTimedOut,
       errors,
       officialPortalUrl: "https://upbhulekh.gov.in",

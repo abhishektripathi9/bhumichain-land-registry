@@ -125,7 +125,9 @@ export default function Form45KhatauniSection({
       await navigator.clipboard.writeText(payload);
       setCopiedMeta(true);
       setTimeout(() => setCopiedMeta(false), 2500);
-    } catch (e) {}
+    } catch (e) {
+      console.warn("[Clipboard] Failed to copy UP Bhulekh query parameters:", e.message);
+    }
   };
 
   const handleParseText = () => {
@@ -205,7 +207,7 @@ export default function Form45KhatauniSection({
         village: activeDossier.village,
         tehsil: activeDossier.tehsil,
         district: activeDossier.district,
-        ownerName: formCols.ownerName || "Requires Official UP Bhulekh Verification",
+        ownerName: formCols.ownerName || "Pending Official UP Bhulekh Verification",
         areaSqFt: formCols.sqFt || 2400,
       });
     } catch (e) {
@@ -550,6 +552,25 @@ export default function Form45KhatauniSection({
                 </span>
               </span>
             </div>
+            {(activeDossier.farmlandPolygonCount > 0 || (activeDossier.overpassElements || []).length > 0 || activeDossier.fetchedAt) && (
+              <div className="col-span-2 sm:col-span-3 lg:col-span-6 pt-2 mt-0.5 border-t border-stone-200/80 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span className="text-stone-700 font-semibold">
+                  <strong>Overpass GIS Landuse:</strong>{" "}
+                  {activeDossier.farmlandPolygonCount || 0} polygon(s)
+                  {Array.isArray(activeDossier.overpassElements) && activeDossier.overpassElements.length > 0
+                    ? ` • ${activeDossier.overpassElements
+                        .slice(0, 3)
+                        .map((el) => `${el.name} [${el.landuse}]`)
+                        .join(", ")}`
+                    : ""}
+                </span>
+                {activeDossier.fetchedAt && (
+                  <span className="font-mono text-[10px] text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+                    Live Synced: {new Date(activeDossier.fetchedAt).toLocaleTimeString("en-IN", { hour12: true })}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           {/* 13-COLUMN OFFICIAL TABLE */}
@@ -641,7 +662,7 @@ export default function Form45KhatauniSection({
                       </div>
                     ) : (
                       <span className="text-amber-800 font-semibold">
-                        Requires Official UP Bhulekh Verification
+                        Pending Official UP Bhulekh Verification
                       </span>
                     )}
                   </td>
@@ -759,7 +780,7 @@ export default function Form45KhatauniSection({
                 <strong>गाटा सं:</strong> #{effectiveKhasra} • <strong>खाता सं:</strong> {formCols.khataNumber || "—"} • <strong>पिन:</strong> {livePin}
               </div>
               <div className="text-gray-900 font-bold">
-                <strong>खातेदार:</strong> {formCols.ownerName || "Requires Official UP Bhulekh Verification"}
+                <strong>खातेदार:</strong> {formCols.ownerName || "Pending Official UP Bhulekh Verification"}
               </div>
             </div>
           </div>

@@ -1154,7 +1154,7 @@ export default function MapExplorer({
                       ${pinPo ? `PO: ${pinPo} • ` : ""}PIN: ${p.pincode || "—"} • ${pinLat}°N, ${pinLng}°E
                     </div>
                     <div style="font-size: 9px; color: #fbbf24; font-weight: 700; margin-top: 2px;">
-                      Owner: Requires UP Bhulekh Verification
+                      Owner: Pending Official UP Bhulekh Verification
                     </div>
                   </div>
                 </div>
@@ -1745,15 +1745,20 @@ export default function MapExplorer({
               <button
                 type="button"
                 onClick={() => setIsApiStatusOpen((prev) => !prev)}
-                className="flex items-center space-x-1.5 text-slate-700 hover:text-emerald-800 font-bold cursor-pointer"
+                className="flex flex-wrap items-center gap-1.5 text-slate-700 hover:text-emerald-800 font-bold cursor-pointer"
               >
                 <Wifi className={`w-3.5 h-3.5 ${liveApiStatus?.anyTimedOut ? "text-amber-500" : "text-emerald-600"}`} />
                 <span>
                   Live GIS &amp; Postal API Status
-                  {liveApiStatus?.fromCache ? " (Cached)" : liveApiStatus ? " (Live Synced)" : ""}
+                  {liveApiStatus?.fromCache ? " (Session Cache)" : liveApiStatus ? " (Live Network Synced)" : ""}
                 </span>
+                {liveApiStatus?.fetchedAt && (
+                  <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-800 font-mono text-[10px]">
+                    {new Date(liveApiStatus.fetchedAt).toLocaleTimeString("en-IN", { hour12: true })}
+                  </span>
+                )}
                 {resolvedPincode && (
-                  <span className="ml-1 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-mono text-[10px]">
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-mono text-[10px]">
                     PIN: {resolvedPincode}
                   </span>
                 )}
@@ -1761,11 +1766,13 @@ export default function MapExplorer({
               </button>
 
               <div className="flex items-center space-x-2">
-                {selectedBlock && (
+                {(selectedBlock || selectedVillageObj || activeDossier) && (
                   <button
                     type="button"
                     onClick={() => {
-                      if (selectedVillageObj) {
+                      if (khasraInput && (selectedVillageObj || activeDossier)) {
+                        handleKhasraSearch(khasraInput, true);
+                      } else if (selectedVillageObj) {
                         handleSelectVillage(selectedVillageObj, true);
                       } else {
                         loadVillagesForSelection(selectedDistrict, selectedTehsil, selectedBlock, true);
@@ -1773,9 +1780,10 @@ export default function MapExplorer({
                     }}
                     disabled={isLiveLoading}
                     className="px-2 py-0.5 rounded bg-white border border-slate-300 hover:border-emerald-500 hover:text-emerald-700 text-slate-700 font-bold flex items-center space-x-1 cursor-pointer disabled:opacity-50"
+                    title="Force fresh live network request bypassing in-memory cache"
                   >
                     <RefreshCw className={`w-3 h-3 ${isLiveLoading ? "animate-spin" : ""}`} />
-                    <span>Retry Live Fetch</span>
+                    <span>Refresh Live Data (Bypass Cache)</span>
                   </button>
                 )}
                 <a
@@ -1795,16 +1803,20 @@ export default function MapExplorer({
                 {liveApiStatus ? (
                   <>
                     <span className={`px-2 py-0.5 rounded ${liveApiStatus.photon?.ok ? "bg-emerald-100 text-emerald-800" : liveApiStatus.photon?.timedOut ? "bg-red-100 text-red-700" : "bg-slate-200 text-slate-700"}`}>
-                      Photon: {liveApiStatus.photon?.ok ? `ok (${liveApiStatus.photon.count || 0})` : (liveApiStatus.photon?.error || (liveApiStatus.photon?.timedOut ? "timeout" : "empty"))}
+                      Photon [{liveApiStatus.photon?.httpStatus || (liveApiStatus.photon?.ok ? "200 OK" : "pending")}]:{" "}
+                      {liveApiStatus.photon?.ok ? `${liveApiStatus.photon.count || 0} rec` : (liveApiStatus.photon?.error || (liveApiStatus.photon?.timedOut ? "504 Timeout" : "empty"))}
                     </span>
                     <span className={`px-2 py-0.5 rounded ${liveApiStatus.indiaPost?.ok ? "bg-emerald-100 text-emerald-800" : liveApiStatus.indiaPost?.timedOut ? "bg-red-100 text-red-700" : "bg-slate-200 text-slate-700"}`}>
-                      IndiaPost: {liveApiStatus.indiaPost?.ok ? `ok (${liveApiStatus.indiaPost.count || 0}${liveApiStatus.indiaPost.pincode ? ` • ${liveApiStatus.indiaPost.pincode}` : ""})` : (liveApiStatus.indiaPost?.error || (liveApiStatus.indiaPost?.timedOut ? "timeout" : "empty"))}
+                      IndiaPost [{liveApiStatus.indiaPost?.httpStatus || (liveApiStatus.indiaPost?.ok ? "200 OK" : "pending")}]:{" "}
+                      {liveApiStatus.indiaPost?.ok ? `${liveApiStatus.indiaPost.count || 0} rec${liveApiStatus.indiaPost.pincode ? ` • ${liveApiStatus.indiaPost.pincode}` : ""}` : (liveApiStatus.indiaPost?.error || (liveApiStatus.indiaPost?.timedOut ? "504 Timeout" : "empty"))}
                     </span>
                     <span className={`px-2 py-0.5 rounded ${liveApiStatus.openMeteo?.ok ? "bg-emerald-100 text-emerald-800" : !liveApiStatus.openMeteo?.usedFallback ? "bg-slate-100 text-slate-500" : "bg-amber-100 text-amber-800"}`}>
-                      Open-Meteo: {liveApiStatus.openMeteo?.ok ? "ok (fallback)" : !liveApiStatus.openMeteo?.usedFallback ? "standby" : (liveApiStatus.openMeteo?.error || "empty")}
+                      Open-Meteo [{liveApiStatus.openMeteo?.httpStatus || "standby"}]:{" "}
+                      {liveApiStatus.openMeteo?.ok ? "1 coord (fallback)" : !liveApiStatus.openMeteo?.usedFallback ? "standby" : (liveApiStatus.openMeteo?.error || "empty")}
                     </span>
                     <span className={`px-2 py-0.5 rounded ${liveApiStatus.overpass?.ok ? "bg-emerald-100 text-emerald-800" : liveApiStatus.overpass?.timedOut ? "bg-amber-100 text-amber-800" : "bg-slate-100 text-slate-600"}`}>
-                      Overpass GIS: {liveApiStatus.overpass?.ok ? `ok (${liveApiStatus.overpass.villageCount || 0}v, ${liveApiStatus.overpass.polygonCount || 0}p)` : (liveApiStatus.overpass?.error || "standby")}
+                      Overpass [{liveApiStatus.overpass?.httpStatus || "standby"}]:{" "}
+                      {liveApiStatus.overpass?.ok ? `${liveApiStatus.overpass.villageCount || 0}v, ${liveApiStatus.overpass.polygonCount || 0}p` : (liveApiStatus.overpass?.error || "standby")}
                     </span>
                     {Array.isArray(liveApiStatus.errors) && liveApiStatus.errors.length > 0 && (
                       <span className="text-red-700 font-semibold">
@@ -2186,11 +2198,24 @@ export default function MapExplorer({
             </span>
             <button
               onClick={() => {
+                setSelectedDistrict("Banda");
+                onDistrictChange?.("Banda");
+                setSelectedTehsil("Baberu");
+                setSelectedBlock("Kamasin");
+                handleSelectVillage({ nameEn: "Mau", nameHi: "मऊ", block: "Kamasin", tehsil: "Baberu", district: "Banda", khasra: "104" }, true);
+              }}
+              className="text-amber-800 hover:underline font-bold whitespace-nowrap cursor-pointer text-xs"
+            >
+              मऊ #104 (बांदा • बबेरू • Live)
+            </button>
+            <span className="text-gray-300">|</span>
+            <button
+              onClick={() => {
                 setSelectedDistrict("Chitrakoot");
                 onDistrictChange?.("Chitrakoot");
                 setSelectedTehsil("Rajapur");
                 setSelectedBlock("Ramnagar");
-                handleSelectVillage({ nameEn: "Bardwara", nameHi: "बरद्वारा", code: "172305", lat: 25.2850, lng: 81.1450, pincode: "210207", block: "Ramnagar", tehsil: "Rajapur", district: "Chitrakoot", khasra: "104" });
+                handleSelectVillage({ nameEn: "Bardwara", nameHi: "बरद्वारा", code: "172305", block: "Ramnagar", tehsil: "Rajapur", district: "Chitrakoot", khasra: "104" }, true);
               }}
               className="text-emerald-800 hover:underline font-bold whitespace-nowrap cursor-pointer text-xs"
             >
@@ -2203,7 +2228,7 @@ export default function MapExplorer({
                 onDistrictChange?.("Prayagraj");
                 setSelectedTehsil("Karchhana");
                 setSelectedBlock("Karchhana");
-                handleSelectVillage({ nameEn: "Naini", nameHi: "नैनी", code: "162101", lat: 25.4188, lng: 81.8637, pincode: "211008", block: "Karchhana", tehsil: "Karchhana", district: "Prayagraj", khasra: "105" });
+                handleSelectVillage({ nameEn: "Naini", nameHi: "नैनी", code: "162101", block: "Karchhana", tehsil: "Karchhana", district: "Prayagraj", khasra: "105" }, true);
               }}
               className="text-emerald-800 hover:underline font-bold whitespace-nowrap cursor-pointer text-xs"
             >
@@ -2216,7 +2241,7 @@ export default function MapExplorer({
                 onDistrictChange?.("Banda");
                 setSelectedTehsil("Sadar");
                 setSelectedBlock("Badokhar Khurd");
-                handleSelectVillage({ nameEn: "Badokhar Khurd", nameHi: "बड़ोखर खुर्द", pincode: "210001", block: "Badokhar Khurd", tehsil: "Sadar", district: "Banda", khasra: "104" });
+                handleSelectVillage({ nameEn: "Badokhar Khurd", nameHi: "बड़ोखर खुर्द", block: "Badokhar Khurd", tehsil: "Sadar", district: "Banda", khasra: "104" }, true);
               }}
               className="text-amber-800 hover:underline font-bold whitespace-nowrap cursor-pointer text-xs"
             >
@@ -2475,7 +2500,7 @@ export default function MapExplorer({
                       खातेदार / स्वामी का नाम (Owner / Khatauni Name)
                     </span>
                     <span className="font-extrabold text-amber-950 text-xs block mt-0.5">
-                      Owner Name: Requires Official UP Bhulekh Verification
+                      Owner Name: Pending Official UP Bhulekh Verification
                     </span>
                   </div>
 

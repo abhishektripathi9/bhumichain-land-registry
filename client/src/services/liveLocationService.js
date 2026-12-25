@@ -169,7 +169,9 @@ export class LiveLocationService {
           cleanBlock = cleanBlock || rev.block;
           reversePostcode = rev.postcode || "";
         }
-      } catch (e) {}
+      } catch (e) {
+        console.warn("[LIVE API] Reverse geocode warning:", e.message);
+      }
     }
 
     cleanTehsil = cleanTehsil || cleanBlock;
@@ -324,7 +326,7 @@ export class LiveLocationService {
           polygonCoords: farmlands.length > 0 ? farmlands[0] : null,
           ownerName: null,
           ownerNameEn: null,
-          ownerDisplayStatus: "Requires Official UP Bhulekh Verification",
+          ownerDisplayStatus: "Pending Official UP Bhulekh Verification",
           fatherName: null,
           areaSqFt: null,
           isForSale: false,
@@ -349,11 +351,13 @@ export class LiveLocationService {
 
     return {
       success: true,
+      fetchedAt: live.fetchedAt || live.apiStatus?.fetchedAt || new Date().toISOString(),
       isRegisteredRecord,
       registryTier,
       apiStatus: live.apiStatus,
       fromCache: live.fromCache,
       dossier: {
+        fetchedAt: live.fetchedAt || live.apiStatus?.fetchedAt || new Date().toISOString(),
         district: cleanDistrict,
         districtHi: UP_ADMIN_HIERARCHY[cleanDistrict]?.nameHi || cleanDistrict,
         tehsil: cleanTehsil,
@@ -378,7 +382,7 @@ export class LiveLocationService {
         khasra: cleanKhasra || (activeParcel?.khasraNumber || ""),
         ownerDisplayStatus: isRegisteredRecord
           ? activeParcel?.ownerName
-          : "Requires Official UP Bhulekh Verification",
+          : "Pending Official UP Bhulekh Verification",
         isRegisteredRecord,
         registryTier,
         farmlandPolygonCount: farmlands.length,

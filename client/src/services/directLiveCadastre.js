@@ -231,7 +231,9 @@ export class DirectLiveCadastre {
           displayName: `${v.nameEn} (${v.district || cleanD || "UP"})`,
         });
       }
-    } catch (e) {}
+    } catch (e) {
+      console.warn("[LIVE API] searchVillagesLive warning:", e.message);
+    }
 
     return discovered.slice(0, 30);
   }
