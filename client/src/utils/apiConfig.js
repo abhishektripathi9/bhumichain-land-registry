@@ -9,6 +9,13 @@
  */
 
 import LocalRegistryEngine from "../services/localRegistryEngine";
+import {
+  OVERPASS_MIRRORS,
+  OVERPASS_TIMEOUT_MS,
+  OVERPASS_HEADERS,
+} from "../services/liveLocationFetcher";
+
+export { OVERPASS_MIRRORS, OVERPASS_TIMEOUT_MS, OVERPASS_HEADERS };
 
 export const isStaticProduction = () => {
   if (typeof window === "undefined" || !window.location) return false;
@@ -43,6 +50,10 @@ const isInternalBhumiApiCall = (urlStr) => {
   try {
     const origin = typeof window !== "undefined" && window.location ? window.location.origin : "";
     const parsed = new URL(trimmed, origin || "http://localhost:5000");
+    // Explicitly never intercept external Overpass mirrors or third-party public APIs
+    if (OVERPASS_MIRRORS.some((m) => trimmed.startsWith(m))) {
+      return false;
+    }
     const isSameOrigin = origin && parsed.origin === origin;
     const isLocalBackend =
       (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1") &&

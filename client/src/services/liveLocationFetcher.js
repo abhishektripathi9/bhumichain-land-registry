@@ -5,21 +5,23 @@
  * 1. Photon by Komoot (https://photon.komoot.io/api/) - Forward geocoding & settlement discovery
  * 2. India Post Live API (https://api.postalpincode.in/postoffice/<query>) - Real BO/SO offices, Blocks & Pincodes
  * 3. Open-Meteo Geocoding API (https://geocoding-api.open-meteo.com/v1/search) - Rural fallback geocoder
- * 4. OSM Overpass API (https://maps.mail.ru/osm/tools/overpass/api/interpreter priority) - Live villages & polygons
+ * 4. OSM Overpass API (kumi.systems primary -> maps.mail.ru -> overpass-api.de) - Live villages & polygons
  *
- * Includes normalized memory + sessionStorage caching keyed by:
- *   `${district}|${tehsil}|${block}|${village}`
+ * Strictly network-first pipeline using clean English location keys.
  */
 
-const MEMORY_CACHE = new Map();
-const DEFAULT_TIMEOUT_MS = 9000;
-const OVERPASS_TIMEOUT_MS = 12000;
+export const OVERPASS_TIMEOUT_MS = 12000;
 
-const OVERPASS_MIRRORS = [
+export const OVERPASS_MIRRORS = [
+  "https://overpass.kumi.systems/api/interpreter",
   "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
   "https://overpass-api.de/api/interpreter",
-  "https://overpass.kumi.systems/api/interpreter",
 ];
+
+export const OVERPASS_HEADERS = {
+  "Content-Type": "application/x-www-form-urlencoded",
+  Accept: "application/json",
+};
 
 // Complete UP District Alias Map (all official renames, postal legacy names, & common spellings across all 75 districts)
 export const UP_DISTRICT_ALIASES = {
@@ -114,6 +116,8 @@ export function matchesUPDistrict(candidateDist = "", targetDist = "") {
   }
   return false;
 }
+
+const DEFAULT_TIMEOUT_MS = 9000;
 
 async function fetchJsonWithTimeout(url, options = {}, timeoutMs = DEFAULT_TIMEOUT_MS) {
   const controller = new AbortController();
@@ -519,7 +523,7 @@ async function queryIndiaPost({ district, tehsil, block, village, pincode }) {
 /**
  * 4. OSM Overpass API (Settlements + Physical Farmland Polygons + Named Landuse Elements)
  */
-async function queryOverpass({ lat, lng, fetchVillages = true, fetchPolygons = true, block = "", tehsil = "", district = "" }) {
+export async function queryOverpass({ lat, lng, fetchVillages = true, fetchPolygons = true, block = "", tehsil = "", district = "" }) {
   if (!lat || !lng) {
     return { ok: false, villages: [], polygons: [], elements: [], error: "No coordinates resolved", timedOut: false };
   }
@@ -529,10 +533,11 @@ async function queryOverpass({ lat, lng, fetchVillages = true, fetchPolygons = t
   const villages = [];
   const polygons = [];
   const namedElements = [];
-  let lastError = null;
+  const attemptErrors = [];
   let lastHttpStatus = "pending";
   let lastMirror = "";
-  let timedOut = false;
+  let hadHttp200 = false;
+  let anyTimedOut = false;
 
   const queries = [];
   if (fetchVillages && fetchPolygons) {
@@ -556,15 +561,13 @@ async function queryOverpass({ lat, lng, fetchVillages = true, fetchPolygons = t
         ep,
         {
           method: "POST",
-          headers: {
-            "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-            Accept: "application/json, text/plain, */*",
-          },
+          headers: OVERPASS_HEADERS,
           body: "data=" + encodeURIComponent(queries[0]),
         },
         OVERPASS_TIMEOUT_MS
       );
       lastHttpStatus = httpStatus;
+      hadHttp200 = true;
 
       const elements = Array.isArray(data?.elements) ? data.elements : [];
       logLiveApi("Overpass", httpStatus, { mirror: ep, lat: cLat, lng: cLng, elements: elements.length }, data);
@@ -617,22 +620,38 @@ async function queryOverpass({ lat, lng, fetchVillages = true, fetchPolygons = t
         };
       }
     } catch (err) {
-      lastError = err.message;
       lastHttpStatus = err.name === "AbortError" ? "504 Timeout" : (err.httpStatus || err.message);
-      if (err.name === "AbortError") timedOut = true;
-      logLiveApi("Overpass", lastHttpStatus, { mirror: ep, error: err.message });
+      if (err.name === "AbortError") anyTimedOut = true;
+      attemptErrors.push(`${ep}: ${lastHttpStatus}`);
+      // Silently try the next Overpass mirror before reporting any error to UI
     }
   }
 
+  if (hadHttp200) {
+    return {
+      ok: true,
+      villages,
+      polygons,
+      elements: namedElements.slice(0, 20),
+      mirror: lastMirror,
+      httpStatus: lastHttpStatus,
+      error: null,
+      timedOut: false,
+    };
+  }
+
+  const combinedError = attemptErrors.length > 0 ? attemptErrors.join(" | ") : "All Overpass mirrors unavailable";
+  console.warn("[REAL-API] Overpass all mirrors failed:", combinedError);
+
   return {
-    ok: villages.length > 0 || polygons.length > 0 || namedElements.length > 0,
+    ok: false,
     villages,
     polygons,
     elements: namedElements.slice(0, 20),
     mirror: lastMirror,
     httpStatus: lastHttpStatus,
-    error: lastError,
-    timedOut,
+    error: combinedError,
+    timedOut: anyTimedOut,
   };
 }
 

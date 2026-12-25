@@ -11,6 +11,7 @@ import DirectLiveCadastre from "./directLiveCadastre";
 import LiveLocationService from "./liveLocationService";
 import {
   fetchLiveNamesAndGIS,
+  OVERPASS_MIRRORS,
   toCleanEnglish,
   matchesUPDistrict,
 } from "./liveLocationFetcher";
@@ -706,6 +707,7 @@ export class LocalRegistryEngine {
         success: true,
         fetchedCount: polygons.length,
         count: polygons.length,
+        overpassMirrors: OVERPASS_MIRRORS,
         source: "OVERPASS_LIVE_BROWSER",
         parcels: polygons,
       };

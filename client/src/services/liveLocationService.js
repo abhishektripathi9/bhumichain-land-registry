@@ -7,6 +7,7 @@ import { UP_ADMIN_HIERARCHY } from "../data/upCadastralData";
 import {
   fetchLiveNamesAndGIS,
   fetchLiveLocationData,
+  queryOverpass,
   toCleanEnglish,
   matchesUPDistrict,
 } from "./liveLocationFetcher";
@@ -146,6 +147,23 @@ export class LiveLocationService {
       district: matchedDist || toCleanEnglish(district),
       postcode,
     };
+  }
+
+  /**
+   * 2C. Direct Browser Overpass Farmland Polygons (kumi.systems primary -> maps.mail.ru -> overpass-api.de)
+   */
+  static async fetchDirectBrowserFarmlandPolygons({ lat, lng }) {
+    const res = await queryOverpass({
+      lat,
+      lng,
+      fetchVillages: false,
+      fetchPolygons: true,
+    });
+    return (res.polygons || []).map((polygonCoords, idx) => ({
+      id: `OVERPASS-PARCEL-${idx + 1}`,
+      polygonCoords,
+      source: res.mirror || "OSM_OVERPASS_GIS",
+    }));
   }
 
   /**
