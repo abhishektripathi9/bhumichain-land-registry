@@ -12,7 +12,7 @@
  */
 
 const MEMORY_CACHE = new Map();
-const SESSION_CACHE_PREFIX = "bhumichain_live_loc_v1:";
+const SESSION_CACHE_PREFIX = "bhumichain_live_loc_v2:";
 const DEFAULT_TIMEOUT_MS = 9000;
 
 const OVERPASS_MIRRORS = [
@@ -60,7 +60,9 @@ export const UP_DISTRICT_ALIASES = {
  */
 export function toCleanEnglish(raw = "") {
   if (!raw || typeof raw !== "string") return "";
-  const primary = raw
+  // Fold Latin diacritics (e.g. "Bānda" -> "Banda", "Barābanki" -> "Barabanki") before ASCII stripping
+  const normalized = raw.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const primary = normalized
     .replace(/\([^)]*\)/g, " ")
     .replace(/[\u0900-\u097F]+/g, " ")
     .replace(/^(Mauza|Kasba|Gram|Tehsil|Block|District)\s+/i, "")
@@ -70,7 +72,7 @@ export function toCleanEnglish(raw = "") {
   if (primary) return primary;
 
   // Recover English token inside parentheses for labels like "सदर (Sadar)"
-  const parenMatch = raw.match(/\(([A-Za-z0-9\s.,'-]+)\)/);
+  const parenMatch = normalized.match(/\(([A-Za-z0-9\s.,'-]+)\)/);
   if (parenMatch && parenMatch[1]) {
     return parenMatch[1]
       .replace(/^(Mauza|Kasba|Gram|Tehsil|Block|District)\s+/i, "")
@@ -168,14 +170,21 @@ async function queryPhoton({ district, tehsil, block, village }) {
   if (district) queries.push(`${district}, Uttar Pradesh, India`);
 
   let bestCoord = null;
+  let coarseDistrictCoord = null;
   const discoveredSettlements = [];
   const seenNames = new Set();
   let lastError = null;
   let timedOut = false;
 
+  const targetPlaceLower = (village || block || tehsil || "").toLowerCase().trim();
+  const isSettlementType = (p) =>
+    ["village", "hamlet", "town", "suburb", "locality", "city", "neighbourhood", "quarter"].includes(
+      String(p.osm_value || p.type || "").toLowerCase()
+    );
+
   for (const q of queries) {
     try {
-      const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=10`;
+      const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=5`;
       const data = await fetchJsonWithTimeout(url, {}, 8500);
       const features = Array.isArray(data?.features) ? data.features : [];
 
@@ -190,30 +199,48 @@ async function queryPhoton({ district, tehsil, block, village }) {
       for (const f of candidates) {
         const [lon, lat] = f.geometry?.coordinates || [];
         const p = f.properties || {};
-        if (!lat || !lon) continue;
+        if (!Number.isFinite(Number(lat)) || !Number.isFinite(Number(lon))) continue;
 
         const featDist = p.county || p.state_district || p.city || "";
+        const nameLower = cleanVillageName(p.name || "").toLowerCase();
+        const cityLower = cleanVillageName(p.city || "").toLowerCase();
         const distMatches = !district || !featDist || matchesUPDistrict(featDist, district);
+        const matchesRequestedPlace =
+          Boolean(targetPlaceLower) &&
+          (nameLower === targetPlaceLower ||
+            cityLower === targetPlaceLower ||
+            nameLower.includes(targetPlaceLower));
+        const isUPVerified = (p.state || "").toLowerCase().includes("uttar pradesh");
 
-        if (!bestCoord && distMatches) {
-          bestCoord = {
-            lat: parseFloat(lat),
-            lng: parseFloat(lon),
-            postcode: p.postcode || "",
-            displayName: [p.name, p.city || p.county, p.state].filter(Boolean).join(", "),
-            query: q,
-            source: "PHOTON_KOMOOT_LIVE",
-          };
+        const settlementName = isSettlementType(p)
+          ? cleanVillageName(p.name || p.city || p.district || "")
+          : cleanVillageName(p.city || p.district || p.name || "");
+
+        const coordEntry = {
+          lat: parseFloat(lat),
+          lng: parseFloat(lon),
+          postcode: p.postcode || "",
+          name: settlementName || cleanVillageName(p.name || ""),
+          city: p.city || "",
+          county: p.county || p.state_district || "",
+          state: p.state || "Uttar Pradesh",
+          displayName: [p.name, p.city || p.county, p.state].filter(Boolean).join(", "),
+          isCoarseDistrict: !matchesRequestedPlace && String(p.osm_value || p.type) === "administrative",
+          query: q,
+          source: "PHOTON_KOMOOT_LIVE",
+        };
+
+        if ((distMatches || (isUPVerified && matchesRequestedPlace)) && isSettlementType(p) && matchesRequestedPlace && !bestCoord) {
+          bestCoord = coordEntry;
+        } else if ((distMatches || (isUPVerified && matchesRequestedPlace)) && matchesRequestedPlace && !bestCoord) {
+          bestCoord = coordEntry;
+        } else if (distMatches && !coarseDistrictCoord) {
+          coarseDistrictCoord = coordEntry;
         }
 
         const placeName = cleanVillageName(p.name || "");
         const norm = placeName.toLowerCase();
-        const isSettlement =
-          !p.osm_value ||
-          ["village", "hamlet", "town", "suburb", "locality", "city", "neighbourhood", "administrative"].includes(
-            p.osm_value
-          );
-        if (placeName && isSettlement && distMatches && !seenNames.has(norm)) {
+        if (placeName && isSettlementType(p) && (distMatches || isUPVerified) && !seenNames.has(norm)) {
           seenNames.add(norm);
           discoveredSettlements.push({
             code: String(p.osm_id || `PH${discoveredSettlements.length + 1}`),
@@ -230,16 +257,17 @@ async function queryPhoton({ district, tehsil, block, village }) {
         }
       }
 
-      if (bestCoord) break;
+      if (bestCoord && !bestCoord.isCoarseDistrict) break;
     } catch (err) {
       lastError = err.message;
       if (err.name === "AbortError") timedOut = true;
     }
   }
 
+  const chosen = bestCoord || coarseDistrictCoord;
   return {
-    ok: Boolean(bestCoord),
-    coord: bestCoord,
+    ok: Boolean(chosen),
+    coord: chosen,
     settlements: discoveredSettlements,
     error: lastError,
     timedOut,
@@ -247,7 +275,7 @@ async function queryPhoton({ district, tehsil, block, village }) {
 }
 
 /**
- * 2. Open-Meteo Geocoding Fallback (when Photon returns empty for rural villages/blocks)
+ * 2. Open-Meteo Geocoding Fallback (when Photon misses or returns coarse district boundary)
  */
 async function queryOpenMeteo({ district, tehsil, block, village }) {
   const candidates = [village, block, tehsil, district].filter(Boolean);
@@ -258,15 +286,17 @@ async function queryOpenMeteo({ district, tehsil, block, village }) {
     try {
       const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(
         name
-      )}&count=10&language=en&format=json`;
+      )}&count=10&countryCode=IN&language=en&format=json`;
       const data = await fetchJsonWithTimeout(url, {}, 8500);
       const results = (data?.results || []).filter(
         (r) =>
-          r.country_code === "IN" &&
+          (!r.country_code || r.country_code === "IN") &&
           (r.admin1 || "").toLowerCase().includes("uttar pradesh")
       );
+      const isDistrictQuery = district && name.toLowerCase() === district.toLowerCase();
       const matched =
-        results.find((r) => matchesUPDistrict(r.admin2 || "", district)) || results[0];
+        results.find((r) => matchesUPDistrict(r.admin2 || r.name || "", district)) ||
+        (isDistrictQuery ? results[0] : null);
 
       if (matched) {
         return {
@@ -275,7 +305,14 @@ async function queryOpenMeteo({ district, tehsil, block, village }) {
             lat: parseFloat(matched.latitude),
             lng: parseFloat(matched.longitude),
             postcode: "",
-            displayName: `${matched.name}, ${matched.admin2 || district}, Uttar Pradesh`,
+            name: cleanVillageName(matched.name || name),
+            city: matched.name || name,
+            county: toCleanEnglish(matched.admin2 || "") || district,
+            state: matched.admin1 || "Uttar Pradesh",
+            displayName: `${matched.name}, ${toCleanEnglish(matched.admin2 || "") || district}, Uttar Pradesh`,
+            isCoarseDistrict:
+              (matched.name || "").toLowerCase() === district.toLowerCase() &&
+              name.toLowerCase() !== district.toLowerCase(),
             query: name,
             source: "OPEN_METEO_LIVE",
           },
@@ -302,12 +339,16 @@ async function queryIndiaPost({ district, tehsil, block, village, pincode }) {
   if (tehsil && !targets.some((t) => t.toLowerCase() === tehsil.toLowerCase())) targets.push(tehsil);
 
   const villages = [];
+  const postOffices = [];
   const seenNames = new Set();
   const blocksDiscovered = new Map();
   let detectedPincode = String(pincode || "").trim();
   let primaryPostOffice = "";
+  let primaryPostOfficeMeta = null;
   let lastError = null;
   let timedOut = false;
+
+  const targetPlaceLower = (village || block || tehsil || "").toLowerCase().trim();
 
   const ingestOffices = (offices, sourceTag) => {
     for (const po of offices) {
@@ -315,16 +356,51 @@ async function queryIndiaPost({ district, tehsil, block, village, pincode }) {
       const distMatch = matchesUPDistrict(po.District || "", district);
       if (!isUP || !distMatch) continue;
 
-      if (!detectedPincode && po.Pincode) detectedPincode = po.Pincode;
-      if (!primaryPostOffice && po.Name) primaryPostOffice = po.Name;
+      const poName = String(po.Name || "").trim();
+      const poClean = cleanVillageName(poName);
+      const poBlockClean = po.Block && po.Block !== "NA" ? toCleanEnglish(po.Block) : "";
+      const poDistClean = toCleanEnglish(po.District || "") || district;
 
-      if (po.Block && po.Block !== "NA") {
-        const bClean = toCleanEnglish(po.Block);
-        if (bClean && !blocksDiscovered.has(bClean.toLowerCase())) {
-          blocksDiscovered.set(bClean.toLowerCase(), {
-            id: bClean,
-            nameEn: bClean,
-            nameHi: bClean,
+      if (poName && !postOffices.some((x) => x.name.toLowerCase() === poName.toLowerCase() && x.pincode === po.Pincode)) {
+        postOffices.push({
+          name: poName,
+          cleanName: poClean,
+          branchType: po.BranchType || "Post Office",
+          block: poBlockClean || block || tehsil,
+          district: poDistClean,
+          division: po.Division || "",
+          state: po.State || "Uttar Pradesh",
+          pincode: po.Pincode || "",
+          source: sourceTag,
+        });
+      }
+
+      const isExactVillageMatch =
+        targetPlaceLower &&
+        (poClean.toLowerCase() === targetPlaceLower || poName.toLowerCase() === targetPlaceLower);
+
+      if (!primaryPostOfficeMeta || (isExactVillageMatch && !primaryPostOfficeMeta.exactMatch)) {
+        detectedPincode = po.Pincode || detectedPincode;
+        primaryPostOffice = poName;
+        primaryPostOfficeMeta = {
+          name: poName,
+          cleanName: poClean,
+          branchType: po.BranchType || "Post Office",
+          block: poBlockClean || block || tehsil,
+          district: poDistClean,
+          state: po.State || "Uttar Pradesh",
+          pincode: po.Pincode || detectedPincode,
+          exactMatch: isExactVillageMatch,
+        };
+      }
+      if (!detectedPincode && po.Pincode) detectedPincode = po.Pincode;
+
+      if (poBlockClean) {
+        if (!blocksDiscovered.has(poBlockClean.toLowerCase())) {
+          blocksDiscovered.set(poBlockClean.toLowerCase(), {
+            id: poBlockClean,
+            nameEn: poBlockClean,
+            nameHi: poBlockClean,
             tehsil: tehsil || po.Division || "",
             district,
             pincode: po.Pincode || "",
@@ -333,17 +409,17 @@ async function queryIndiaPost({ district, tehsil, block, village, pincode }) {
         }
       }
 
-      const vName = cleanVillageName(po.Name);
-      const norm = vName.toLowerCase();
-      if (vName && norm.length >= 2 && !seenNames.has(norm)) {
+      const norm = poClean.toLowerCase();
+      if (poClean && norm.length >= 2 && !seenNames.has(norm)) {
         seenNames.add(norm);
         villages.push({
           code: String(po.Pincode || "210001") + String(villages.length + 1).padStart(2, "0"),
-          nameEn: vName,
-          nameHi: vName,
+          nameEn: poClean,
+          nameHi: poClean,
           pincode: po.Pincode || "",
-          postOfficeName: po.Name,
-          block: block || (po.Block && po.Block !== "NA" ? toCleanEnglish(po.Block) : tehsil),
+          postOfficeName: poName,
+          postOfficeBranchType: po.BranchType || "",
+          block: block || poBlockClean || tehsil,
           tehsil,
           district,
           source: sourceTag,
@@ -384,6 +460,8 @@ async function queryIndiaPost({ district, tehsil, block, village, pincode }) {
     ok: villages.length > 0 || Boolean(detectedPincode),
     pincode: detectedPincode,
     postOfficeName: primaryPostOffice,
+    postOffice: primaryPostOfficeMeta,
+    postOffices: postOffices.slice(0, 12),
     villages,
     blocks: Array.from(blocksDiscovered.values()),
     error: lastError,
@@ -392,32 +470,33 @@ async function queryIndiaPost({ district, tehsil, block, village, pincode }) {
 }
 
 /**
- * 4. OSM Overpass API (Settlements + Physical Farmland Polygons)
+ * 4. OSM Overpass API (Settlements + Physical Farmland Polygons + Named Landuse Elements)
  */
 async function queryOverpass({ lat, lng, fetchVillages = true, fetchPolygons = true, block = "", tehsil = "", district = "" }) {
   if (!lat || !lng) {
-    return { ok: false, villages: [], polygons: [], error: "No coordinates resolved", timedOut: false };
+    return { ok: false, villages: [], polygons: [], elements: [], error: "No coordinates resolved", timedOut: false };
   }
 
   const cLat = parseFloat(lat);
   const cLng = parseFloat(lng);
   const villages = [];
   const polygons = [];
+  const namedElements = [];
   let lastError = null;
   let timedOut = false;
 
   const queries = [];
   if (fetchVillages && fetchPolygons) {
     queries.push(
-      `[out:json][timeout:8]; (node["place"~"village|hamlet|town|suburb"](around:14000,${cLat},${cLng}); way["landuse"~"farmland|orchard|meadow|residential"](around:1200,${cLat},${cLng});); out body geom 45;`
+      `[out:json][timeout:8]; (node["place"~"village|hamlet|town|suburb|locality"](around:14000,${cLat},${cLng}); way["landuse"~"farmland|orchard|meadow|residential"](around:1800,${cLat},${cLng});); out body geom 45;`
     );
   } else if (fetchVillages) {
     queries.push(
-      `[out:json][timeout:8]; node["place"~"village|hamlet|town|suburb"](around:15000,${cLat},${cLng}); out body 40;`
+      `[out:json][timeout:8]; node["place"~"village|hamlet|town|suburb|locality"](around:15000,${cLat},${cLng}); out body 40;`
     );
   } else if (fetchPolygons) {
     queries.push(
-      `[out:json][timeout:8]; way["landuse"~"farmland|orchard|meadow|residential"](around:1200,${cLat},${cLng}); out geom 25;`
+      `[out:json][timeout:8]; (node["place"~"village|hamlet|town|suburb|locality"](around:4000,${cLat},${cLng}); way["landuse"~"farmland|orchard|meadow|residential"](around:1800,${cLat},${cLng});); out geom 30;`
     );
   }
 
@@ -442,6 +521,13 @@ async function queryOverpass({ lat, lng, fetchVillages = true, fetchPolygons = t
           const nameEn = cleanVillageName(el.tags["name:en"] || el.tags.name || "");
           const nameHi = cleanVillageName(el.tags["name:hi"] || el.tags.name || nameEn);
           if (nameEn) {
+            namedElements.push({
+              type: "place",
+              place: el.tags.place || "settlement",
+              name: nameEn,
+              nameHi,
+              landuse: el.tags.landuse || el.tags.place || "settlement",
+            });
             villages.push({
               code: String(el.id || `OSM${villages.length + 1}`),
               nameEn,
@@ -456,11 +542,26 @@ async function queryOverpass({ lat, lng, fetchVillages = true, fetchPolygons = t
           }
         } else if (el.type === "way" && Array.isArray(el.geometry) && el.geometry.length >= 3) {
           polygons.push(el.geometry.map((pt) => [parseFloat(pt.lat), parseFloat(pt.lon)]));
+          if (el.tags?.name || el.tags?.landuse) {
+            namedElements.push({
+              type: "way",
+              name: cleanVillageName(el.tags["name:en"] || el.tags.name || "") || `${el.tags.landuse || "landuse"} parcel`,
+              landuse: el.tags.landuse || "farmland",
+            });
+          }
         }
       }
 
       if (elements.length > 0) {
-        return { ok: true, villages, polygons, mirror: ep, error: null, timedOut: false };
+        return {
+          ok: true,
+          villages,
+          polygons,
+          elements: namedElements.slice(0, 20),
+          mirror: ep,
+          error: null,
+          timedOut: false,
+        };
       }
     } catch (err) {
       lastError = err.message;
@@ -468,7 +569,14 @@ async function queryOverpass({ lat, lng, fetchVillages = true, fetchPolygons = t
     }
   }
 
-  return { ok: villages.length > 0 || polygons.length > 0, villages, polygons, error: lastError, timedOut };
+  return {
+    ok: villages.length > 0 || polygons.length > 0 || namedElements.length > 0,
+    villages,
+    polygons,
+    elements: namedElements.slice(0, 20),
+    error: lastError,
+    timedOut,
+  };
 }
 
 /**
@@ -525,24 +633,26 @@ export async function fetchLiveLocationData({
     }),
   ]);
 
-  // Stage 2: Open-Meteo Geocoding Fallback if Photon didn't resolve coordinates
+  // Stage 2: Open-Meteo Geocoding Fallback (when Photon misses OR returned only coarse district center)
   let meteoRes = { ok: false, coord: null, error: null, timedOut: false };
   let resolvedCoord = photonRes.coord;
-  if (!resolvedCoord) {
+  if (!resolvedCoord || resolvedCoord.isCoarseDistrict) {
     meteoRes = await queryOpenMeteo({
       district: cleanDistrict,
       tehsil: cleanTehsil,
       block: cleanBlock,
       village: cleanVillage,
     });
-    resolvedCoord = meteoRes.coord;
+    if (meteoRes.coord && (!resolvedCoord || !meteoRes.coord.isCoarseDistrict)) {
+      resolvedCoord = meteoRes.coord;
+    }
   }
 
   const lat = resolvedCoord?.lat || null;
   const lng = resolvedCoord?.lng || null;
 
-  // Stage 3: OSM Overpass Live GIS (villages around block/tehsil + real farmland polygons)
-  let overpassRes = { ok: false, villages: [], polygons: [], error: null, timedOut: false };
+  // Stage 3: OSM Overpass Live GIS (villages around block/tehsil + real farmland polygons + element names)
+  let overpassRes = { ok: false, villages: [], polygons: [], elements: [], error: null, timedOut: false };
   if (lat && lng && (includeVillages || includePolygons)) {
     overpassRes = await queryOverpass({
       lat,
@@ -581,6 +691,41 @@ export async function fetchLiveLocationData({
   overpassRes.villages.forEach(pushVillage);
   photonRes.settlements.forEach(pushVillage);
 
+  // Best real-time resolved locality/village name from live APIs
+  const liveLocalityName =
+    (resolvedCoord && !resolvedCoord.isCoarseDistrict ? resolvedCoord.name : "") ||
+    indiaPostRes.postOffice?.cleanName ||
+    overpassRes.villages?.[0]?.nameEn ||
+    resolvedCoord?.name ||
+    cleanVillage ||
+    cleanBlock;
+
+  const liveLocality = resolvedCoord
+    ? {
+        name: liveLocalityName,
+        city: resolvedCoord.city || "",
+        county: resolvedCoord.county || cleanDistrict,
+        state: resolvedCoord.state || "Uttar Pradesh",
+        displayName:
+          resolvedCoord.isCoarseDistrict && liveLocalityName
+            ? `${liveLocalityName}, ${cleanDistrict}, ${resolvedCoord.state || "Uttar Pradesh"}`
+            : resolvedCoord.displayName || `${liveLocalityName}, ${cleanDistrict}, Uttar Pradesh`,
+        source:
+          resolvedCoord.isCoarseDistrict && indiaPostRes.postOffice?.cleanName
+            ? "INDIA_POST_LIVE"
+            : resolvedCoord.source || "LIVE_API",
+      }
+    : indiaPostRes.postOffice
+      ? {
+          name: indiaPostRes.postOffice.cleanName,
+          city: "",
+          county: indiaPostRes.postOffice.district || cleanDistrict,
+          state: indiaPostRes.postOffice.state || "Uttar Pradesh",
+          displayName: `${indiaPostRes.postOffice.name} (${indiaPostRes.postOffice.pincode}), ${indiaPostRes.postOffice.district}`,
+          source: "INDIA_POST_LIVE",
+        }
+      : null;
+
   const anyTimedOut = Boolean(photonRes.timedOut || meteoRes.timedOut || indiaPostRes.timedOut || overpassRes.timedOut);
   const errors = [
     photonRes.error ? `Photon: ${photonRes.error}` : null,
@@ -603,16 +748,21 @@ export async function fetchLiveLocationData({
     lng,
     pincode: resolvedPincode,
     postOfficeName: indiaPostRes.postOfficeName || "",
+    postOffice: indiaPostRes.postOffice || null,
+    postOffices: indiaPostRes.postOffices || [],
+    liveLocality,
+    liveVillageName: liveLocalityName,
     blocks: indiaPostRes.blocks,
     villages: mergedVillages,
     polygons: overpassRes.polygons,
+    overpassElements: overpassRes.elements || [],
     latencyMs: Date.now() - t0,
     fromCache: false,
     apiStatus: {
       photon: { ok: photonRes.ok, timedOut: photonRes.timedOut, error: photonRes.error, count: photonRes.settlements.length },
-      openMeteo: { ok: meteoRes.ok, timedOut: meteoRes.timedOut, error: meteoRes.error, usedFallback: !photonRes.ok },
-      indiaPost: { ok: indiaPostRes.ok, timedOut: indiaPostRes.timedOut, error: indiaPostRes.error, count: indiaPostRes.villages.length, pincode: indiaPostRes.pincode },
-      overpass: { ok: overpassRes.ok, timedOut: overpassRes.timedOut, error: overpassRes.error, villageCount: overpassRes.villages.length, polygonCount: overpassRes.polygons.length },
+      openMeteo: { ok: meteoRes.ok, timedOut: meteoRes.timedOut, error: meteoRes.error, usedFallback: Boolean(meteoRes.coord) },
+      indiaPost: { ok: indiaPostRes.ok, timedOut: indiaPostRes.timedOut, error: indiaPostRes.error, count: indiaPostRes.villages.length, pincode: indiaPostRes.pincode, postOfficeName: indiaPostRes.postOfficeName },
+      overpass: { ok: overpassRes.ok, timedOut: overpassRes.timedOut, error: overpassRes.error, villageCount: overpassRes.villages.length, polygonCount: overpassRes.polygons.length, elementCount: (overpassRes.elements || []).length },
       anyTimedOut,
       errors,
       officialPortalUrl: "https://upbhulekh.gov.in",

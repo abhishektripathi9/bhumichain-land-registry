@@ -1125,43 +1125,53 @@ export default function MapExplorer({
 
       // Highlight pin for selected Tier-1 parcel OR searched Tier-3 plot coordinates
       if ((isHighlighted || isSelected) && Array.isArray(p.center) && p.center.length === 2) {
+        const pinLat = Number(p.center[0] || 0).toFixed(4);
+        const pinLng = Number(p.center[1] || 0).toFixed(4);
+        const pinLoc = p.liveLocalityName || activeDossier?.liveVillageName || p.village || "";
+        const pinPo = p.postOfficeName || activeDossier?.postOfficeName || "";
         const pinIcon = isTier3Unregistered
           ? L.divIcon({
               className: "custom-plot-label",
               html: `
-                <div style="transform: translate(-50%, -50%); min-width: 210px; pointer-events: auto; cursor: pointer;">
-                  <div style="background: rgba(120, 53, 15, 0.96); border: 2px solid #f59e0b; border-radius: 8px; padding: 5px 10px; color: #fff; text-align: center; box-shadow: 0 6px 20px rgba(0,0,0,0.6); white-space: nowrap;">
+                <div style="transform: translate(-50%, -50%); min-width: 245px; pointer-events: auto; cursor: pointer;">
+                  <div style="background: rgba(15, 23, 42, 0.96); border: 2px solid #f59e0b; border-radius: 10px; padding: 6px 10px; color: #fff; text-align: center; box-shadow: 0 8px 24px rgba(0,0,0,0.65); white-space: nowrap;">
                     <div style="font-weight: 900; font-size: 11.5px; color: #fde68a;">
-                      गाटा संख्या #${p.khasraNumber} • Live GIS
+                      गाटा #${p.khasraNumber} • ${pinLoc} (${p.district})
                     </div>
-                    <div style="font-size: 9.5px; color: #fef3c7; font-weight: 700; margin-top: 2px;">
-                      ${p.village} (${p.district}) • PIN: ${p.pincode || "—"}
+                    <div style="font-size: 9.5px; color: #e2e8f0; font-weight: 700; margin-top: 2px;">
+                      ${pinPo ? `PO: ${pinPo} • ` : ""}PIN: ${p.pincode || "—"} • ${pinLat}°N, ${pinLng}°E
+                    </div>
+                    <div style="font-size: 9px; color: #fbbf24; font-weight: 700; margin-top: 2px;">
+                      Owner: Requires UP Bhulekh Verification
                     </div>
                   </div>
                 </div>
               `,
-              iconSize: [210, 46],
-              iconAnchor: [105, 23],
+              iconSize: [245, 58],
+              iconAnchor: [122, 29],
             })
           : L.divIcon({
               className: "custom-plot-label",
               html: `
-                <div style="transform: translate(-50%, -50%); min-width: 175px; pointer-events: auto; cursor: pointer;">
-                  <div style="background: rgba(6, 78, 59, 0.96); border: 2px solid #10b981; border-radius: 8px; padding: 4px 10px; color: #fff; text-align: center; box-shadow: 0 6px 20px rgba(0,0,0,0.6); white-space: nowrap;">
+                <div style="transform: translate(-50%, -50%); min-width: 220px; pointer-events: auto; cursor: pointer;">
+                  <div style="background: rgba(6, 78, 59, 0.96); border: 2px solid #10b981; border-radius: 10px; padding: 5px 10px; color: #fff; text-align: center; box-shadow: 0 6px 20px rgba(0,0,0,0.6); white-space: nowrap;">
                     <div style="font-weight: 900; font-size: 11.5px; color: #6ee7b7; display: flex; align-items: center; justify-content: center; gap: 5px;">
-                      <span>गाटा संख्या #${p.khasraNumber}</span>
-                      <span style="font-size: 9px; font-weight: 700; background: #047857; padding: 1px 6px; border-radius: 4px; color: #a7f3d0; border: 1px solid #059669;">
-                        ✓ प्रमाणित खेत
+                      <span>गाटा #${p.khasraNumber} • ${pinLoc}</span>
+                      <span style="font-size: 8.5px; font-weight: 700; background: #047857; padding: 1px 6px; border-radius: 4px; color: #a7f3d0; border: 1px solid #059669;">
+                        ✓ BhumiChain Verified
                       </span>
                     </div>
-                    <div style="font-size: 9.5px; color: #e2e8f0; font-weight: 700; margin-top: 2px;">
-                      ${language === "hi" ? (p.bighaBiswa || `${p.areaSqFt} sq.ft`) : (p.bighaBiswaEn || `${p.areaSqFt} sq.ft`)} (${p.areaSqFt?.toLocaleString() || "2,400"} Sq.Ft)
+                    <div style="font-size: 9.5px; color: #fef08a; font-weight: 700; margin-top: 2px;">
+                      Owner: ${p.ownerName || "Registered Owner"}
+                    </div>
+                    <div style="font-size: 9px; color: #e2e8f0; font-weight: 600; margin-top: 1px;">
+                      ${pinPo ? `PO: ${pinPo} • ` : ""}PIN: ${p.pincode || "—"} • ${pinLat}°N, ${pinLng}°E
                     </div>
                   </div>
                 </div>
               `,
-              iconSize: [175, 45],
-              iconAnchor: [87, 22],
+              iconSize: [220, 58],
+              iconAnchor: [110, 29],
             });
 
         const pinMarker = L.marker(p.center, { icon: pinIcon });
@@ -2427,55 +2437,99 @@ export default function MapExplorer({
                   </p>
                 </div>
 
-                {/* Live Verified Village & Postal Telemetry Card */}
-                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
+                {/* Live Verified Village, Postal, Overpass & Owner Verification Card */}
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs">
                   <div className="flex items-center justify-between border-b border-slate-200 pb-1.5">
                     <span className="font-bold text-gray-900 flex items-center space-x-1.5">
                       <Wifi className="w-3.5 h-3.5 text-emerald-600" />
-                      <span>लाइव GIS व भारतीय डाक सत्यापित विवरण</span>
+                      <span>लाइव API से प्राप्त वास्तविक नाम (Live API Details)</span>
                     </span>
                     <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">
                       LIVE TELEMETRY
                     </span>
                   </div>
+
+                  {/* Owner / Khatauni Name Honest Status Row */}
+                  <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-300 text-[11px]">
+                    <span className="text-[10px] font-bold uppercase text-amber-800 block">
+                      खातेदार / स्वामी का नाम (Owner / Khatauni Name)
+                    </span>
+                    <span className="font-extrabold text-amber-950 text-xs block mt-0.5">
+                      Owner Name: Requires Official UP Bhulekh Verification
+                    </span>
+                  </div>
+
                   <div className="grid grid-cols-2 gap-2 text-[11px]">
                     <div className="p-2 rounded-lg bg-white border border-gray-200">
-                      <span className="text-[10px] text-gray-500 block">पिन कोड (India Post)</span>
-                      <span className="font-black text-emerald-800 font-mono text-sm">
-                        {activeDossier.pincode || resolvedPincode || "—"}
+                      <span className="text-[10px] text-gray-500 block">
+                        लाइव ग्राम / क्षेत्र ({activeDossier.liveLocality?.source || "Photon / Open-Meteo"})
                       </span>
-                      {activeDossier.postOfficeName && (
-                        <span className="text-[10px] text-gray-600 block truncate">
-                          {activeDossier.postOfficeName}
+                      <span className="font-black text-gray-900 text-xs block mt-0.5">
+                        {activeDossier.liveVillageName || activeDossier.liveLocality?.name || activeDossier.village}
+                      </span>
+                      {activeDossier.liveLocality?.displayName && (
+                        <span className="text-[10px] text-gray-500 block truncate" title={activeDossier.liveLocality.displayName}>
+                          {activeDossier.liveLocality.displayName}
                         </span>
                       )}
                     </div>
+
                     <div className="p-2 rounded-lg bg-white border border-gray-200">
-                      <span className="text-[10px] text-gray-500 block">GPS निर्देशांक (Photon / GIS)</span>
-                      <span className="font-bold text-gray-900 font-mono text-xs">
-                        {Number(activeDossier.lat || 0).toFixed(5)}° N
+                      <span className="text-[10px] text-gray-500 block">डाकघर व पिन कोड (India Post Live)</span>
+                      <span className="font-black text-emerald-800 text-xs block mt-0.5 truncate">
+                        {activeDossier.postOfficeName || activeDossier.postOffice?.name || "Post Office Lookup"}
                       </span>
-                      <span className="font-bold text-gray-900 font-mono text-xs block">
-                        {Number(activeDossier.lng || 0).toFixed(5)}° E
+                      <span className="text-[10px] font-mono font-bold text-gray-700 block">
+                        PIN: {activeDossier.pincode || resolvedPincode || "—"}
+                        {activeDossier.postOffice?.branchType ? ` • ${activeDossier.postOffice.branchType}` : ""}
                       </span>
                     </div>
+
                     <div className="p-2 rounded-lg bg-white border border-gray-200">
-                      <span className="text-[10px] text-gray-500 block">प्रशासनिक क्षेत्र (Revenue Unit)</span>
-                      <span className="font-bold text-gray-900 block">
-                        {activeDossier.village}, {activeDossier.block}
+                      <span className="text-[10px] text-gray-500 block">ब्लॉक, तहसील व जनपद (UP Revenue)</span>
+                      <span className="font-bold text-gray-900 block mt-0.5">
+                        Block: {activeDossier.block} • Tehsil: {activeDossier.tehsilHi || activeDossier.tehsil}
                       </span>
-                      <span className="text-[10px] text-gray-500 block">
-                        {activeDossier.tehsil}, {activeDossier.district} (UP)
+                      <span className="text-[10px] text-gray-600 block">
+                        District: {activeDossier.districtHi || activeDossier.district} (UP)
                       </span>
                     </div>
+
                     <div className="p-2 rounded-lg bg-white border border-gray-200">
-                      <span className="text-[10px] text-gray-500 block">Overpass उपग्रह भू-सीमाएं</span>
-                      <span className="font-bold text-sky-800 text-xs block">
-                        {activeDossier.farmlandPolygonCount || 0} कृषि पॉलीगॉन
+                      <span className="text-[10px] text-gray-500 block">GPS निर्देशांक व Overpass भू-सीमा</span>
+                      <span className="font-bold text-gray-900 font-mono text-[11px] block mt-0.5">
+                        {Number(activeDossier.lat || 0).toFixed(5)}°, {Number(activeDossier.lng || 0).toFixed(5)}°
                       </span>
-                      <span className="text-[10px] text-gray-500 block">Esri Satellite पर दृश्य</span>
+                      <span className="text-[10px] text-sky-800 font-semibold block">
+                        {activeDossier.farmlandPolygonCount || 0} GIS पॉलीगॉन • {(activeDossier.overpassElements || []).length} नाम टैग
+                      </span>
                     </div>
                   </div>
+
+                  {/* Nearby Live Post Offices / Overpass Elements discovered */}
+                  {Array.isArray(activeDossier.postOffices) && activeDossier.postOffices.length > 0 && (
+                    <div className="pt-1 border-t border-slate-200 text-[10px] text-gray-600">
+                      <span className="font-bold text-gray-700">Live India Post Offices ({activeDossier.district}): </span>
+                      <span>
+                        {activeDossier.postOffices
+                          .slice(0, 4)
+                          .map((po) => `${po.name} (${po.pincode})`)
+                          .join(", ")}
+                      </span>
+                    </div>
+                  )}
+
+                  {Array.isArray(activeDossier.overpassElements) && activeDossier.overpassElements.length > 0 && (
+                    <div className="pt-1 border-t border-slate-200 text-[10px] text-sky-900">
+                      <span className="font-bold">Overpass Live Elements: </span>
+                      <span>
+                        {activeDossier.overpassElements
+                          .slice(0, 4)
+                          .map((el) => `${el.name} [${el.landuse}]`)
+                          .join(", ")}
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 {/* Inline Quick Khasra Search inside Drawer */}
@@ -2583,14 +2637,17 @@ export default function MapExplorer({
                   </span>
                 </div>
                 <p className="text-[11px] text-gray-600 font-medium mt-0.5">
-                  गाँव: <strong className="text-gray-900">{selectedVillageObj?.nameHi || activeParcel.villageHi || activeParcel.village}</strong> • विकास खंड: <strong className="text-gray-900">{activeParcel.block || selectedBlock || selectedTehsil}</strong> • तहसील: <strong className="text-gray-900">{selectedTehsil || activeParcel.tehsil}</strong> • जनपद: <strong className="text-gray-900">{selectedDistrict || activeParcel.district}</strong> • पिनकोड: <strong className="text-emerald-800 font-mono font-bold">{activeParcel.pinCode || resolvedPincode}</strong>{activeDossier?.postOfficeName || activeParcel?.postOfficeName ? ` (${activeDossier?.postOfficeName || activeParcel?.postOfficeName} डाकघर)` : ""} — फसली वर्ष {activeParcel.fasliYear || "1431-1436"}
+                  गाँव: <strong className="text-gray-900">{selectedVillageObj?.nameHi || activeParcel.villageHi || activeParcel.village}</strong> • लाइव लोकैलिटी: <strong className="text-sky-800">{activeDossier?.liveVillageName || activeParcel.village}</strong> • विकास खंड: <strong className="text-gray-900">{activeParcel.block || selectedBlock || selectedTehsil}</strong> • तहसील: <strong className="text-gray-900">{selectedTehsil || activeParcel.tehsil}</strong> • जनपद: <strong className="text-gray-900">{selectedDistrict || activeParcel.district}</strong>
                 </p>
-                <div className="flex items-center space-x-2 mt-1.5 text-[10px]">
+                <p className="text-[10.5px] text-gray-600 font-mono mt-0.5">
+                  PO: <strong className="text-emerald-800">{activeDossier?.postOfficeName || activeParcel?.postOfficeName || "Post Office"}</strong> • PIN: <strong className="text-emerald-800">{activeParcel.pinCode || resolvedPincode || "—"}</strong> • GPS: {Number(activeDossier?.lat || activeParcel?.center?.[0] || 0).toFixed(5)}°, {Number(activeDossier?.lng || activeParcel?.center?.[1] || 0).toFixed(5)}°
+                </p>
+                <div className="flex flex-wrap items-center gap-1.5 mt-1.5 text-[10px]">
                   <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold">
-                    ✓ प्रमाणित सरकारी डिजिटल भूलेख
+                    ✓ BhumiChain Verified Record
                   </span>
                   <span className="px-2 py-0.5 rounded-full bg-blue-50 text-blue-800 border border-blue-200 font-semibold">
-                    ✉ भारतीय डाक विभाग पिनकोड सत्यापित {activeDossier?.postOfficeName ? `(${activeDossier.postOfficeName})` : ""}
+                    ✉ India Post: {activeDossier?.postOfficeName || activeParcel?.postOfficeName || "Verified"} ({activeParcel.pinCode || resolvedPincode || "—"})
                   </span>
                 </div>
               </div>
@@ -2598,7 +2655,7 @@ export default function MapExplorer({
               {/* Verified Title Badge */}
               <div className="flex items-center space-x-1 px-2.5 py-1 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-300 text-xs font-bold flex-shrink-0">
                 <CheckCircle className="w-3.5 h-3.5 text-emerald-600" />
-                <span>प्रमाणित स्वामित्व</span>
+                <span>BhumiChain Verified Record</span>
               </div>
             </div>
           </div>

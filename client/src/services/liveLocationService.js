@@ -208,13 +208,13 @@ export class LiveLocationService {
       includeVillages: false,
     });
 
-    if (!resolvedLat || !resolvedLng) {
-      if (tier1Match?.center?.[0] && tier1Match?.center?.[1]) {
-        [resolvedLat, resolvedLng] = tier1Match.center;
-      } else if (live.lat && live.lng) {
-        resolvedLat = live.lat;
-        resolvedLng = live.lng;
-      } else if (UP_ADMIN_HIERARCHY[cleanDistrict]?.center) {
+    if (tier1Match?.center?.[0] && tier1Match?.center?.[1]) {
+      [resolvedLat, resolvedLng] = tier1Match.center;
+    } else if (live.lat && live.lng) {
+      resolvedLat = live.lat;
+      resolvedLng = live.lng;
+    } else if (!resolvedLat || !resolvedLng) {
+      if (UP_ADMIN_HIERARCHY[cleanDistrict]?.center) {
         [resolvedLat, resolvedLng] = UP_ADMIN_HIERARCHY[cleanDistrict].center;
       } else {
         resolvedLat = 26.8467;
@@ -223,7 +223,8 @@ export class LiveLocationService {
     }
 
     const realPin = live.pincode || reversePostcode || tier1Match?.pincode || "—";
-    const poName = live.postOfficeName || tier1Match?.postOfficeName || (realPin !== "—" ? `${cleanVillage} डाकघर` : "");
+    const poName = live.postOfficeName || live.postOffice?.name || tier1Match?.postOfficeName || (realPin !== "—" ? `${cleanVillage} डाकघर` : "");
+    const liveLocalityName = live.liveLocality?.name || live.liveVillageName || poName || cleanVillage;
     const farmlands = live.polygons || [];
 
     // Live OSM Overpass physical farmland overlays (honest GIS geometry only, zero fake owners)
@@ -282,7 +283,10 @@ export class LiveLocationService {
           block: tier1Match.block || cleanBlock,
           pinCode: tier1Match.pinCode || realPin,
           pincode: tier1Match.pincode || realPin,
-          postOfficeName: tier1Match.postOfficeName || poName,
+          postOfficeName: poName || tier1Match.postOfficeName,
+          liveLocalityName,
+          liveLocality: live.liveLocality || null,
+          ownerDisplayStatus: tier1Match.ownerName,
           center: matchedCenter,
           polygonCoords:
             tier1Match.polygonCoords ||
@@ -313,10 +317,14 @@ export class LiveLocationService {
           pinCode: realPin,
           pincode: realPin,
           postOfficeName: poName,
+          postOffice: live.postOffice || null,
+          liveLocalityName,
+          liveLocality: live.liveLocality || null,
           center: [resolvedLat, resolvedLng],
           polygonCoords: farmlands.length > 0 ? farmlands[0] : null,
           ownerName: null,
           ownerNameEn: null,
+          ownerDisplayStatus: "Requires Official UP Bhulekh Verification",
           fatherName: null,
           areaSqFt: null,
           isForSale: false,
@@ -354,15 +362,23 @@ export class LiveLocationService {
         blockHi: cleanBlock,
         village: cleanVillage,
         villageHi: cleanVillage,
+        liveVillageName: liveLocalityName,
+        liveLocality: live.liveLocality || null,
         displayName: `${cleanVillage} (${cleanBlock})`,
         pincode: realPin,
         pincodeSource: live.apiStatus?.indiaPost?.ok ? "INDIA_POST_LIVE" : "UNVERIFIED",
         postOfficeName: poName,
+        postOffice: live.postOffice || null,
+        postOffices: live.postOffices || [],
+        overpassElements: live.overpassElements || [],
         center: [resolvedLat, resolvedLng],
         lat: resolvedLat,
         lng: resolvedLng,
         zoom: 15.8,
         khasra: cleanKhasra || (activeParcel?.khasraNumber || ""),
+        ownerDisplayStatus: isRegisteredRecord
+          ? activeParcel?.ownerName
+          : "Requires Official UP Bhulekh Verification",
         isRegisteredRecord,
         registryTier,
         farmlandPolygonCount: farmlands.length,
