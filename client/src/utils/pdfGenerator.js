@@ -1,4 +1,48 @@
 import jsPDF from "jspdf";
+import html2canvas from "html2canvas";
+
+/**
+ * Generates an A4 PDF directly from the rendered 13-Column Form 45 Khatauni DOM element
+ * preserving full Hindi Devanagari script, UP Bhulekh stamps, QR certificate, and layout.
+ */
+export async function generateForm45KhatauniPDF(domElement, metadata = {}) {
+  const kh = metadata.khasraNumber || "Plot";
+  if (!domElement) {
+    return generateLandDossierPDF(metadata);
+  }
+
+  const canvas = await html2canvas(domElement, {
+    scale: 2,
+    useCORS: true,
+    backgroundColor: "#ffffff",
+    logging: false,
+  });
+
+  const imgData = canvas.toDataURL("image/png");
+  const doc = new jsPDF({
+    orientation: "landscape",
+    unit: "mm",
+    format: "a4",
+  });
+
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const margin = 8;
+  const availW = pageWidth - margin * 2;
+  const availH = pageHeight - margin * 2;
+
+  const imgRatio = canvas.width / canvas.height;
+  let renderW = availW;
+  let renderH = renderW / imgRatio;
+  if (renderH > availH) {
+    renderH = availH;
+    renderW = renderH * imgRatio;
+  }
+
+  const offsetX = (pageWidth - renderW) / 2;
+  doc.addImage(imgData, "PNG", offsetX, margin, renderW, renderH);
+  doc.save(`UP_Bhulekh_Form45_Khatauni_Khasra_${String(kh).replace(/[^a-zA-Z0-9_-]/g, "_")}.pdf`);
+}
 
 /**
  * Generates an official Government of Uttar Pradesh Certified Land Dossier PDF
@@ -203,3 +247,8 @@ export function generateLandDossierPDF(parcel) {
 
   doc.save(`Certified_Land_Dossier_Khasra_${parcel.khasraNumber || "104"}.pdf`);
 }
+
+export default {
+  generateLandDossierPDF,
+  generateForm45KhatauniPDF,
+};

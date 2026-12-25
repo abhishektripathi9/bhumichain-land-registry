@@ -9,6 +9,7 @@ import { UP_ADMIN_HIERARCHY } from "../data/upCadastralData";
 import { getApiUrl, API_BASE_URL } from "../utils/apiConfig";
 import LiveLocationService from "../services/liveLocationService";
 import KhatauniModal from "./KhatauniModal";
+import Form45KhatauniSection from "./Form45KhatauniSection";
 import SearchSelectBox from "./SearchSelectBox";
 import { getBlocksForTehsil } from "../data/upCompleteHierarchy";
 import DirectLiveCadastre from "../services/directLiveCadastre";
@@ -1650,7 +1651,7 @@ export default function MapExplorer({
   };
 
   return (
-    <div className="flex flex-col w-full h-full flex-1 min-h-0 overflow-hidden bg-white">
+    <div className="flex flex-col w-full h-full flex-1 min-h-0 overflow-y-auto bg-white">
       {/* 1. TOP SUB-HEADER GIS CITIZEN BANNER */}
       <div className="bg-slate-950 text-gray-200 px-4 py-2 flex items-center justify-between text-xs border-b border-slate-800 flex-shrink-0 z-20">
         <div className="flex items-center space-x-2">
@@ -2228,8 +2229,12 @@ export default function MapExplorer({
         </div>
       </div>
 
-      {/* 3. SPLIT WORKSPACE: MAP (65%) + DOSSIER (35%) — FITS 100% FLUSH DOWN TO FOOTER */}
-      <div className="flex-1 min-h-0 flex flex-col lg:flex-row w-full overflow-hidden relative">
+      {/* 3. SPLIT WORKSPACE: MAP (65%) + DOSSIER (35%) */}
+      <div
+        className={`${
+          activeDossier ? "h-[520px] sm:h-[560px] lg:h-[590px] flex-shrink-0 border-b border-gray-200" : "flex-1 min-h-0"
+        } flex flex-col lg:flex-row w-full overflow-hidden relative`}
+      >
         {/* LEFT: MAP CANVAS (FLUSH TO FOOTER) */}
         <div className="w-full lg:w-[65%] h-full relative flex flex-col min-h-0 bg-slate-900 overflow-hidden">
           {/* Leaflet Map Div taking full vertical flex */}
@@ -2975,6 +2980,21 @@ export default function MapExplorer({
       )}
     </div>
       </div>
+
+      {/* 4. FULL-WIDTH OFFICIAL UP BHULEKH FORM 45 KHATAUNI + PASTE AUTO-PARSER SECTION */}
+      {activeDossier && (
+        <Form45KhatauniSection
+          activeDossier={activeDossier}
+          activeParcel={activeParcel}
+          activeKhasraHistory={activeKhasraHistory}
+          khasraInput={khasraInput}
+          onSavedToRegistry={(savedProp) => {
+            if (savedProp?.khasraNumber) {
+              handleKhasraSearch(savedProp.khasraNumber, false);
+            }
+          }}
+        />
+      )}
 
       {/* QR Code Title Certificate Modal */}
       {showQRModal && activeParcel && (
